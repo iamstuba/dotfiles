@@ -100,6 +100,14 @@ sketchybar --add item review.close right \
   --set review.close drawing=off script="$plugins/review.sh close" \
   --subscribe review.close mouse.exited.global aerospace_focus_change
 
+# Scripts don't run while the Mac sleeps, and system_woke fires before the
+# unlock and often before the network, so the readouts redraw on unlock too.
+unlock=(--add event screen_unlocked com.apple.screenIsUnlocked)
+for item in workspace.1 clock wifi battery memory cpu herdr review.gitlab review.github; do
+  unlock+=(--subscribe "$item" screen_unlocked)
+done
+sketchybar "${unlock[@]}"
+
 # The loop starts after the items exist, since a --set on a missing item ends
 # it. It ends an older copy of itself, so a reload leaves one.
 "$plugins/aerospace_events.sh" &

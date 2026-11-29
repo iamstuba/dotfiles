@@ -3027,8 +3027,8 @@ for line in lines:
             bar.update(pairs(args))
         elif flag == "--default":
             defaults.update(pairs(args))
-        elif flag == "--add" and len(args) == 2 and args[0] == "event":
-            custom.append(args[1])
+        elif flag == "--add" and len(args) in (2, 3) and args[0] == "event":
+            custom.append(tuple(args[1:]))
         elif flag == "--add" and len(args) == 3 and args[0] == "item":
             items[args[1]] = {"position": args[2], "props": {}, "events": []}
         elif flag in ("--set", "--subscribe") and args and args[0] in items:
@@ -3039,7 +3039,7 @@ for line in lines:
                 items[args[0]]["events"] += args[1:]
                 # SketchyBar refuses a subscription to a custom event it has not been told about.
                 for e in args[1:]:
-                    if e.startswith("aerospace_") and e not in custom:
+                    if (e.startswith("aerospace_") or e == "screen_unlocked") and e not in [c[0] for c in custom]:
                         errs.append(f"{args[0]} subscribes to {e} before sketchybarrc adds it")
         elif flag != "--update" or args:
             errs.append(f"unexpected {flag} {args}")
@@ -3063,23 +3063,25 @@ wifi_click = "open 'x-apple.systempreferences:com.apple.wifi-settings-extension'
 app_font = "sketchybar-app-font:Regular:14.0"
 # Only workspace.1 polls, and its run redraws all five.
 want = [("workspace.1", "left", {"update_freq": "10", "script": f"{plugins}/workspaces.sh",
-                                 "click_script": "aerospace workspace 1", "label.font": app_font}, [])]
+                                 "click_script": "aerospace workspace 1", "label.font": app_font},
+         ["screen_unlocked"])]
 want += [(f"workspace.{n}", "left", {"click_script": f"aerospace workspace {n}", "label.font": app_font}, [])
          for n in range(2, 6)]
 # The badge stays hidden until the loop's first mode event.
 want += [
     ("mode", "left", {"drawing": "off"}, []),
-    ("clock", "right", {"update_freq": "30", "script": f"{plugins}/clock.sh"}, []),
+    ("clock", "right", {"update_freq": "30", "script": f"{plugins}/clock.sh"}, ["screen_unlocked"]),
     ("wifi", "right", {"update_freq": "60", "script": f"{plugins}/wifi.sh en7",
-                       "click_script": wifi_click}, ["wifi_change", "system_woke"]),
+                       "click_script": wifi_click}, ["wifi_change", "system_woke", "screen_unlocked"]),
     ("battery", "right", {"update_freq": "120", "script": f"{plugins}/battery.sh"},
-     ["power_source_change", "system_woke"]),
-    ("memory", "right", {"update_freq": "15", "script": f"{plugins}/memory.sh"}, []),
-    ("cpu", "right", {"update_freq": "5", "script": f"{plugins}/cpu.sh"}, []),
+     ["power_source_change", "system_woke", "screen_unlocked"]),
+    ("memory", "right", {"update_freq": "15", "script": f"{plugins}/memory.sh"}, ["screen_unlocked"]),
+    ("cpu", "right", {"update_freq": "5", "script": f"{plugins}/cpu.sh"}, ["screen_unlocked"]),
     ("watchdog", "right", {"update_freq": "10", "script": f"{plugins}/watchdog.sh",
                            "drawing": "off"}, []),
     # Between cpu and the review chips, since watchdog never draws.
-    ("herdr", "right", {"update_freq": "3", "script": f"{plugins}/herdr.sh", "drawing": "off"}, []),
+    ("herdr", "right", {"update_freq": "3", "script": f"{plugins}/herdr.sh", "drawing": "off"},
+     ["screen_unlocked"]),
 ]
 # Added last, so they sit nearest the notch. The chips stay hidden until their
 # first fetch, and each popup's ten rows until a fetch fills them. SketchyBar
@@ -3093,15 +3095,16 @@ for forge in ("gitlab", "github"):
     want.append((chip, "right", {"update_freq": "120", "script": f"{plugins}/review.sh {forge}",
                                  "click_script": "sketchybar --set $NAME popup.drawing=toggle",
                                  "drawing": "off"},
-                 ["system_woke"]))
+                 ["system_woke", "screen_unlocked"]))
     want += [(f"{chip}.row.{n}", f"popup.{chip}", {"drawing": "off", "script": f"{plugins}/hover.sh"},
               ["mouse.entered", "mouse.exited"]) for n in range(1, 11)]
 want.append(("review.close", "right", {"script": f"{plugins}/review.sh close", "drawing": "off"},
              ["mouse.exited.global", "aerospace_focus_change"]))
-# The event loop triggers this on a focus change, and review.close closes the
-# popups on it.
-if custom != ["aerospace_focus_change"]:
-    errs.append(f"custom events are {custom}, expected ['aerospace_focus_change']")
+# The event loop triggers the focus change, and review.close closes the popups
+# on it. macOS posts the unlock, which the readouts redraw on.
+want_custom = [("aerospace_focus_change",), ("screen_unlocked", "com.apple.screenIsUnlocked")]
+if custom != want_custom:
+    errs.append(f"custom events are {custom}, expected {want_custom}")
 if list(items) != [w[0] for w in want]:
     errs.append(f"items are {list(items)}, expected {[w[0] for w in want]}")
 wiring = ("update_freq", "script", "click_script", "drawing", "label.font")
