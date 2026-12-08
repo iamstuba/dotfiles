@@ -2526,7 +2526,7 @@ else
   fail "herdr does not run here, and the shared Brewfile installs it on every Mac"
 fi
 
-# The four Plannotator keys, by command name. `config check` passes a file whose
+# The six Plannotator keys, by command name. `config check` passes a file whose
 # key blocks parsed and then resolved to nothing, so the names are asserted here
 # and, on a machine that has bootstrapped, against the actions the installed
 # plugin actually publishes. That second half is what turns an upstream rename
@@ -2543,6 +2543,8 @@ want = {
     "annotate.copy-context",
     "annotate.copy-archive",
     "annotate.manage",
+    "annotate.paste-archive",
+    "annotate.send-archive",
 }
 cfg = json.loads(os.environ["CFG_JSON"])
 errs = []
@@ -2552,7 +2554,7 @@ got = {b.get("command") for b in blocks}
 for missing in sorted(want - got):
     errs.append(f"config/herdr/config.toml binds no key to {missing}")
 for extra in sorted(got - want):
-    errs.append(f"config/herdr/config.toml binds {extra}, which is not one of the four")
+    errs.append(f"config/herdr/config.toml binds {extra}, which is not one of the six")
 
 # Every block is a plugin action on a prefix key. A block that lost its type
 # would parse and then do something else entirely on the same keystroke.
