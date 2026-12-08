@@ -57,13 +57,6 @@ sketchybar \
   --add item watchdog right \
   --set watchdog drawing=off update_freq=10 script="$plugins/watchdog.sh"
 
-# herdr's working agents in the icon slot and blocked ones in the label, both
-# digits, so the padding keeps "2 1" from reading as 21. Hidden until an agent
-# works or blocks.
-sketchybar --add item herdr right \
-  --set herdr drawing=off update_freq=3 script="$plugins/herdr.sh" icon.padding_right=6 \
-    icon.font="Monaspace Neon:Regular:13.0"
-
 # Added last, so they sit nearest the notch. The single quotes leave $NAME
 # for SketchyBar to expand at the click. review.sh fills the rows and gives
 # each its URL. A row lights up under the pointer. Its drawing=off comes after
@@ -103,7 +96,7 @@ sketchybar --add item review.close right \
 # Scripts don't run while the Mac sleeps, and system_woke fires before the
 # unlock and often before the network, so the readouts redraw on unlock too.
 unlock=(--add event screen_unlocked com.apple.screenIsUnlocked)
-for item in workspace.1 clock wifi battery memory cpu herdr review.gitlab review.github; do
+for item in workspace.1 clock wifi battery memory cpu review.gitlab review.github; do
   unlock+=(--subscribe "$item" screen_unlocked)
 done
 sketchybar "${unlock[@]}"
