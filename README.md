@@ -120,7 +120,7 @@ file does not exist, and `mise run check` warns when it finds one.
 - `mise.toml`: symlink map, macOS defaults, hooks, repo-bound tasks.
 - `Brewfile`: every Homebrew package for every Mac. `Brewfile.work` and `Brewfile.personal` add the packages only that kind of Mac gets. `bin/brew-packages` installs and upgrades them.
 - `config/mise/config.toml`: tools, settings, update tasks. Symlinked to `~/.config/mise/`.
-- `config/mise/config.work.toml`: loaded when `MISE_ENV` includes `work`. It holds java and rust, the work env and settings, the JDK CA postinstall and `ca:refresh`. glab, the container tools, kubectl, k6, protoc and vault are in `Brewfile.work`.
+- `config/mise/config.work.toml`: loaded when `MISE_ENV` includes `work`. It holds java and rust, the work env and settings, the JDK CA postinstall and `ca:refresh`. glab, the container tools, kubectl, k6 and protoc are in `Brewfile.work`. Its vault lines are commented out until the HashiCorp update hold lifts.
 - `config/mise/config.personal.toml`: pi and its tasks, loaded when `MISE_ENV` includes `personal`. herdr runs on both Macs, so its setup task is in `config/mise/config.toml`.
 - `mise.work.toml`: the work-only links such as the Colima template, the task that merges the work Claude Code settings, and `setup-docker`, which bootstrap runs to link brew's compose and buildx into `~/.docker/cli-plugins`. `mise.personal.toml`: the dotfiles, pi's among them, the bundled app removal and the LibreWolf policies a work Mac must not get. Each links its own global overlay. The installer sets `MISE_ENV` to exactly one of `work` and `personal`.
 - `config/`: mirrors `~/.config`. `home/`: mirrors `$HOME` for everything outside `~/.config`. `bin/`: scripts on PATH.

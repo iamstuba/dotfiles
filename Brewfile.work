@@ -1,7 +1,12 @@
 # Homebrew packages for the work Mac only, installed after the shared Brewfile.
 
 # HashiCorp's own vault, the one the work repos run.
-tap "hashicorp/tap"
+# TODO: restore this tap and the vault line at the bottom once the workplace
+# lifts its hold on HashiCorp updates. HashiCorp's release keys may have been
+# stolen on 5 December 2026, and Homebrew runs a tap's formula Ruby on every
+# load, pinned or not. Off the list, brew never loads the tap. bundle never
+# uninstalls, so the vault already here stays.
+# tap "hashicorp/tap"
 
 # Homebrew builds the docker CLI from source, and mise's docker-cli takes its
 # first download on trust.
@@ -34,4 +39,5 @@ brew "testkube"
 brew "k6"
 # prost-build finds protoc on PATH, so the work overlay sets no PROTOC.
 brew "protobuf"
-brew "hashicorp/tap/vault"
+# TODO: restore with the tap above.
+# brew "hashicorp/tap/vault"
