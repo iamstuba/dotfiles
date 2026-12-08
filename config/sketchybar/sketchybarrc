@@ -23,9 +23,9 @@ wifi_device=$(networksetup -listallhardwareports \
 # The pills show their number as the icon and their apps as app-font
 # ligatures in the label. The event loop colours them. AeroSpace sends no
 # event for a window closing elsewhere, so workspace.1 also polls and redraws
-# all five.
+# all four.
 pills=()
-for ws in 1 2 3 4 5; do
+for ws in 1 2 3 4; do
   pills+=(--add item "workspace.$ws" left
     --set "workspace.$ws" icon="$ws" icon.font="Monaspace Neon:Regular:13.0" icon.color="$GREY"
       icon.padding_left=8 icon.padding_right=8

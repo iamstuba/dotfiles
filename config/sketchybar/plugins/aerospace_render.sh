@@ -20,7 +20,7 @@ render_workspaces() {
     icons[$ws]+=${icons[$ws]:+ }$icon_result
   done <<<"$windows"
   local bg text
-  for ws in 1 2 3 4 5; do
+  for ws in 1 2 3 4; do
     bg=$PILL_BG text=$FG
     [[ $ws == "$focused" ]] && bg=$ACCENT text=$BAR_COLOR
     if [[ -n ${icons[$ws]} ]]; then

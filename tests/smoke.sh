@@ -2707,9 +2707,9 @@ for key in ("start-at-login", "auto-reload-config"):
     if cfg.get(key) is not True:
         errs.append(f"{src}: {key} is not true")
 # Under config-version 2 only a listed workspace survives being empty, and the
-# bar draws all five.
-if cfg.get("persistent-workspaces") != ["1", "2", "3", "4", "5"]:
-    errs.append(f"{src}: persistent-workspaces is {cfg.get('persistent-workspaces')!r}, expected 1 to 5")
+# bar draws all four.
+if cfg.get("persistent-workspaces") != ["1", "2", "3", "4"]:
+    errs.append(f"{src}: persistent-workspaces is {cfg.get('persistent-workspaces')!r}, expected 1 to 4")
 
 # The file is diff-only. These keys would only restate AeroSpace's fallback,
 # and there is no [exec] table because its default PATH already finds borders.
@@ -2742,12 +2742,11 @@ want_main = {
     "alt-shift-k": "move up", "alt-shift-l": "move right",
     "alt-minus": "resize smart -50", "alt-equal": "resize smart +50",
     "alt-q": "workspace 1", "alt-w": "workspace 2", "alt-e": "workspace 3",
-    "alt-r": "workspace 4", "alt-t": "workspace 5",
+    "alt-r": "workspace 4",
     "alt-shift-q": "move-node-to-workspace --focus-follows-window 1",
     "alt-shift-w": "move-node-to-workspace --focus-follows-window 2",
     "alt-shift-e": "move-node-to-workspace --focus-follows-window 3",
     "alt-shift-r": "move-node-to-workspace --focus-follows-window 4",
-    "alt-shift-t": "move-node-to-workspace --focus-follows-window 5",
     "alt-tab": "workspace-back-and-forth",
     "alt-shift-f": "fullscreen",
     "alt-shift-semicolon": "mode service",
@@ -3061,12 +3060,12 @@ for k, v in want_defaults.items():
 
 wifi_click = "open 'x-apple.systempreferences:com.apple.wifi-settings-extension'"
 app_font = "sketchybar-app-font:Regular:14.0"
-# Only workspace.1 polls, and its run redraws all five.
+# Only workspace.1 polls, and its run redraws all four.
 want = [("workspace.1", "left", {"update_freq": "10", "script": f"{plugins}/workspaces.sh",
                                  "click_script": "aerospace workspace 1", "label.font": app_font},
          ["screen_unlocked"])]
 want += [(f"workspace.{n}", "left", {"click_script": f"aerospace workspace {n}", "label.font": app_font}, [])
-         for n in range(2, 6)]
+         for n in range(2, 5)]
 # The badge stays hidden until the loop's first mode event.
 want += [
     ("mode", "left", {"drawing": "off"}, []),
@@ -3238,19 +3237,18 @@ bar_run "watchdog, AeroSpace gone" plugins/watchdog.sh watchdog
 bar_log_is "pgrep -aqx AeroSpace
 sketchybar --exit"
 
-# Windows on 1, 3 and 5 with 3 focused. Slack has two windows on 1 and shows
+# Windows on 1, 3 and 4 with 3 focused. Slack has two windows on 1 and shows
 # once, and an app the map lacks falls back to :default:.
 bar_windows='1|Slack
 3|Ghostty
 1|Google Chrome
-5|Nonexistent App
+4|Nonexistent App
 1|Slack'
 # Each pill gets one --set for these windows.
 bar_pills="--set workspace.1 background.color=$bar_pill icon.color=$bar_fg label.color=$bar_fg 'label=:slack: :google_chrome:' label.drawing=on"
 bar_pills="$bar_pills --set workspace.2 background.color=$bar_pill icon.color=$bar_grey label.drawing=off"
 bar_pills="$bar_pills --set workspace.3 background.color=$bar_accent icon.color=$bar_dark label.color=$bar_dark label=:ghostty: label.drawing=on"
-bar_pills="$bar_pills --set workspace.4 background.color=$bar_pill icon.color=$bar_grey label.drawing=off"
-bar_pills="$bar_pills --set workspace.5 background.color=$bar_pill icon.color=$bar_fg label.color=$bar_fg label=:default: label.drawing=on"
+bar_pills="$bar_pills --set workspace.4 background.color=$bar_pill icon.color=$bar_fg label.color=$bar_fg label=:default: label.drawing=on"
 bar_reset
 bar_fixture aerospace.windows "$bar_windows"
 bar_fixture aerospace.focused-workspace 3
