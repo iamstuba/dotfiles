@@ -2342,22 +2342,29 @@ sl_run() { # $1: stub dir, $2: pane id or empty, $3: the JSON Claude Code sends
   : >"$sl/log"
   printf '%s' "$3" | SL_LOG=$sl/log HERDR_PANE_ID=$2 PATH=$1:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
 }
-sl_want() { # $1: input percentage, $2: expected line, $3: expected herdr arguments
-  sl_got=$(sl_run "$sl/stubs" w1:p1 '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":'"$1"'}}')
-  [ "$sl_got" = "$(printf '%b' "$2")" ] || fail "statusline at $1: printed $(printf '%s' "$sl_got" | od -c | head -3)"
-  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $3" ] \
+sl_want() { # $1: used_percentage, $2: total_input_tokens, $3: expected line, $4: expected herdr arguments
+  sl_got=$(sl_run "$sl/stubs" w1:p1 '{"model":{"display_name":"Opus"},"effort":{"level":"high"},"context_window":{"used_percentage":'"$1"',"total_input_tokens":'"$2"',"context_window_size":1000000}}')
+  [ "$sl_got" = "$(printf '%b' "$3")" ] || fail "statusline at $1: printed $(printf '%s' "$sl_got" | od -c | head -3)"
+  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $4" ] \
     || fail "statusline at $1: called herdr with: $(cat "$sl/log")"
 }
-sl_want 42.7 'Opus · ctx 42%' '--token ctx=ctx 42% --clear-token ctx_warn --clear-token ctx_high'
-sl_want 50 'Opus · \033[33mctx 50%\033[0m' '--clear-token ctx --token ctx_warn=ctx 50% --clear-token ctx_high'
-sl_want 80 'Opus · \033[31mctx 80%\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=ctx 80%'
-# Null before the first API response: no number, and all three cleared.
-sl_want null 'Opus' '--clear-token ctx --clear-token ctx_warn --clear-token ctx_high'
-# Outside herdr nothing is reported, and a herdr that fails keeps the line.
-[ "$(sl_run "$sl/stubs" "" '{"context_window":{"used_percentage":7}}')" = "ctx 7%" ] || fail "statusline outside herdr printed the wrong line"
+# used_percentage counts against the auto-compact window, so it runs ahead of
+# tokens/size and picks the color on its own.
+sl_want 42.7 400000 'Opus · Effort: high · Context: 400k/1000k' '--token ctx=ctx 42% --clear-token ctx_warn --clear-token ctx_high'
+sl_want 50 470499 'Opus · Effort: high · \033[33mContext: 470k/1000k\033[0m' '--clear-token ctx --token ctx_warn=ctx 50% --clear-token ctx_high'
+sl_want 80 760500 'Opus · Effort: high · \033[31mContext: 761k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=ctx 80%'
+# Null before the first API response: no context part, and all three cleared.
+sl_want null 0 'Opus · Effort: high' '--clear-token ctx --clear-token ctx_warn --clear-token ctx_high'
+# A model without effort drops that part. Outside herdr nothing is reported,
+# and a herdr that fails keeps the line.
+sl_bare='{"model":{"display_name":"Haiku"},"context_window":{"used_percentage":7,"total_input_tokens":14000,"context_window_size":200000}}'
+[ "$(sl_run "$sl/stubs" "" "$sl_bare")" = "Haiku · Context: 14k/200k" ] || fail "statusline outside herdr printed: $(sl_run "$sl/stubs" "" "$sl_bare")"
 [ -s "$sl/log" ] && fail "statusline outside herdr called herdr: $(cat "$sl/log")"
-[ "$(sl_run "$sl/down" w1:p1 '{"context_window":{"used_percentage":7}}' 2>&1)" = "ctx 7%" ] \
+[ "$(sl_run "$sl/down" w1:p1 "$sl_bare" 2>&1)" = "Haiku · Context: 14k/200k" ] \
   || fail "statusline with a failing herdr did not print its line alone"
+# A quote in a value stays text, since the script evals jq's @sh output.
+[ "$(sl_run "$sl/stubs" "" '{"model":{"display_name":"a'"'"'b $(x)"}}')" = "a'b \$(x)" ] \
+  || fail "statusline mangled a model name with a quote in it"
 sl_rows=$(yq -p toml -o json config/herdr/config.toml | jq -c '[.ui.sidebar.agents.rows_by_agent.claude[][] | if type == "object" then .token else . end | select(startswith("$ctx"))]')
 [ "$sl_rows" = '["$ctx","$ctx_warn","$ctx_high"]' ] \
   || fail "herdr's Claude rows render $sl_rows, not the three tokens statusline.sh reports"

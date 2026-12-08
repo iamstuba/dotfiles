@@ -1,7 +1,13 @@
 #!/bin/sh
-# Claude Code's status line: the model and how full the context window is.
-# Inside a herdr pane it also reports the percentage as a pane token, so the
-# agent sidebar shows every Claude session's context at once.
+# Claude Code's status line: the model, the effort level and the tokens in
+# context against the window, such as "Opus 5.5 · Effort: high · Context:
+# 130k/1000k". Inside a herdr pane it also reports the context percentage as a
+# pane token, so the agent sidebar shows every Claude session's context at
+# once.
+#
+# used_percentage counts against the auto-compact window, not the full one,
+# so it can exceed tokens/size. The line colors the context by it, since
+# auto-compact is the limit that acts, and leaves the number to the sidebar.
 #
 # The token name carries the level, because herdr's numeric rules need a bare
 # number and the sidebar has no literal text to label one. config.toml gives
@@ -9,11 +15,13 @@
 # other two.
 set -u
 
-input=$(cat)
-model=$(printf '%s' "$input" | jq -r '.model.display_name // empty')
-# Null before the first API response, so a fresh or cleared session shows no
-# stale number.
-pct=$(printf '%s' "$input" | jq -r '.context_window.used_percentage // empty | floor')
+# Effort is absent for a model without the parameter, and the context fields
+# are null or 0 before the first API response, so each part may be empty.
+eval "$(jq -r '@sh "model=\(.model.display_name // "")
+  effort=\(.effort.level // "")
+  pct=\(.context_window.used_percentage // "" | if type == "number" then floor else . end)
+  used=\(.context_window.total_input_tokens // 0)
+  size=\(.context_window.context_window_size // 0)"')"
 
 level=ctx color=
 if [ -n "$pct" ]; then
@@ -37,7 +45,9 @@ if [ -n "${HERDR_PANE_ID:-}" ] && command -v herdr >/dev/null 2>&1; then
 fi
 
 line=$model
-if [ -n "$pct" ]; then
-  line="${line:+$line · }${color}ctx $pct%${color:+\033[0m}"
+add() { line="${line:+$line · }$1"; }
+[ -n "$effort" ] && add "Effort: $effort"
+if [ -n "$pct" ] && [ "$size" -gt 0 ]; then
+  add "${color}Context: $(((used + 500) / 1000))k/$(((size + 500) / 1000))k${color:+\033[0m}"
 fi
 printf '%b\n' "$line"

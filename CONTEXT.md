@@ -105,7 +105,7 @@ _Avoid_: CLAUDE.md, rules file, system prompt
 _Avoid_: settings template, base settings, tracked settings
 
 **Status line**:
-`home/.claude/statusline.sh`, which Claude Code runs after each message. It prints the model and the context percentage, and inside herdr reports the percentage as a pane token that herdr's agent sidebar shows beside each Claude session.
+`home/.claude/statusline.sh`, which Claude Code runs after each message. It prints the model, the effort level and the tokens in context against the window. Inside herdr it reports the context percentage as a pane token that herdr's agent sidebar shows beside each Claude session.
 _Avoid_: status bar, bottom bar, footer
 
 **Agent multiplexer**:
