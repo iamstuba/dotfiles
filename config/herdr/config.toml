@@ -20,6 +20,16 @@ manifest_check = false
 # that need the user go first instead of in workspace order.
 agent_panel_sort = "priority"
 
+# herdr's default rows, plus the context percentage that
+# ~/.claude/statusline.sh reports. It reports one of the three names at a
+# time, by level, so the colors need no numeric rule on a labelled value.
+# Tokyo Night's yellow and red.
+[ui.sidebar.agents.rows_by_agent]
+claude = [
+  ["state_icon", "machine", "workspace", "tab"],
+  ["agent", "$ctx", { token = "$ctx_warn", fg = "#e0af68" }, { token = "$ctx_high", fg = "#f7768e", bold = true }],
+]
+
 [keys]
 # Steps along the agent panel. Both are unset by default and neither key is
 # one of herdr's.

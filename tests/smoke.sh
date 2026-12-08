@@ -1947,11 +1947,14 @@ AGENTS
 ok "shared instruction file"
 
 # Claude Code's settings are no longer tracked: each Mac keeps its own, and
-# setup-claude merges the shared deny list in. The fragment's list is asserted
-# whole rather than counted, since a count of thirteen passes a file where
-# `~/.ssh/**` became `~/.ssh.bak/**`. Nothing else may sit in the fragment,
-# because the task merges only the deny list and would drop it silently.
+# setup-claude merges the shared deny list and status line in. The fragment's
+# list is asserted whole rather than counted, since a count of thirteen passes
+# a file where `~/.ssh/**` became `~/.ssh.bak/**`. Nothing else may sit in the
+# fragment, because the task merges only those two and would drop the rest
+# silently.
 probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
+  "statusLine.type": "command",
+  "statusLine.command": "~/.claude/statusline.sh",
   "permissions.deny": [
     "Read(.env)",
     "Read(.env.*)",
@@ -1968,8 +1971,8 @@ probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
     "Edit(~/.pi/agent/auth.json)"
   ]
 }'
-[ "$(yq -p json -o json -I0 'del(.permissions.deny) | [.. | select(tag != "!!map")] | length' home/.claude/settings.shared.json)" = 0 ] \
-  || fail "home/.claude/settings.shared.json holds more than permissions.deny, which setup-claude never merges"
+[ "$(yq -p json -o json -I0 'del(.permissions.deny, .statusLine.type, .statusLine.command) | [.. | select(tag != "!!map")] | length' home/.claude/settings.shared.json)" = 0 ] \
+  || fail "home/.claude/settings.shared.json holds more than permissions.deny and the statusLine command, which is all setup-claude merges"
 
 # The work Mac's lists, asserted whole for the reason the shared list is.
 # setup-claude:work merges only these three lists, so anything else in the file
@@ -2206,25 +2209,30 @@ setup_claude() { # $1: what the stub already has
     /bin/sh -c "$cc_run" 2>"$cc/err" || fail "setup-claude exited nonzero: $(cat "$cc/err")"
 }
 cc_deny=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.shared.json)
+cc_status=$(yq -p json -o json -I0 '.statusLine' home/.claude/settings.shared.json)
 
-# A fresh Mac gets the shared list and nothing else. The comparison is of the
-# whole file, so a merge that wrote an empty ask array fails here.
+# A fresh Mac gets the shared list and status line and nothing else. The
+# comparison is of the whole file, so a merge that wrote an empty ask array
+# fails here.
 rm -rf "$cc/home"
 setup_claude ""
-[ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$cc_deny}}" ] \
+[ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$cc_deny},\"statusLine\":$cc_status}" ] \
   || fail "setup-claude on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
 [ "$(cat "$cc/log")" = "claude plugin marketplace add anthropics/claude-plugins-official
 claude plugin install mattpocock-skills@claude-plugins-official --scope user" ] \
   || fail "setup-claude on a fresh Mac ran: $(cat "$cc/log")"
 
 # A Mac's own keys, its own deny entry and its order survive, and a shared
-# entry it already has is not added twice.
-printf '%s\n' '{"model": "opus", "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Read(.env)"]}}' \
+# entry it already has is not added twice. Its own status line is replaced
+# whole, padding included, because the repo tracks the script.
+printf '%s\n' '{"model": "opus", "statusLine": {"type": "command", "command": "mine", "padding": 2}, "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Read(.env)"]}}' \
   >"$cc/home/.claude/settings.json"
 setup_claude "market plugin"
 cc_got=$(yq -p json -o json -I0 '[.model, .permissions.defaultMode, .permissions.deny[0], .permissions.deny[1], (.permissions.deny | length)]' "$cc/home/.claude/settings.json")
 [ "$cc_got" = "[\"opus\",\"auto\",\"Read(mine)\",\"Read(.env)\",14]" ] \
   || fail "setup-claude lost or reordered a Mac's own settings: $cc_got"
+[ "$(yq -p json -o json -I0 '.statusLine' "$cc/home/.claude/settings.json")" = "$cc_status" ] \
+  || fail "setup-claude left a Mac's own status line: $(yq -p json -o json -I0 '.statusLine' "$cc/home/.claude/settings.json")"
 [ -s "$cc/log" ] && fail "setup-claude reinstalled what was present: $(cat "$cc/log")"
 
 # A second run changes nothing, so the file is not rewritten under Claude Code.
@@ -2256,7 +2264,7 @@ setup_claude_work
 rm -rf "$cc/home"
 setup_claude "market plugin"
 setup_claude_work
-ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s '{permissions: {deny: add, ask: '"$ccw_ask"', allow: '"$ccw_allow"'}}')
+ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s '{permissions: {deny: add, ask: '"$ccw_ask"', allow: '"$ccw_allow"'}, statusLine: '"$cc_status"'}')
 [ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "$ccw_want" ] \
   || fail "setup-claude:work after setup-claude wrote: $(cat "$cc/home/.claude/settings.json")"
 
@@ -2317,6 +2325,43 @@ case $(cat "$cc/err") in
   *) fail "merge-claude-settings hid jq's own error: $(cat "$cc/err")" ;;
 esac
 ok "merge-claude-settings errors"
+
+# The status line script, run with a herdr stub that logs its arguments and
+# prints, so output leaking into the status line shows. The token names must
+# be the three that herdr's Claude rows render, or a level goes uncolored or
+# unshown.
+sl=$tmp_home/statusline
+mkdir -p "$sl/stubs" "$sl/down"
+printf '#!/bin/sh\necho "$*" >>"$SL_LOG"\necho herdr-noise\n' >"$sl/stubs/herdr"
+printf '#!/bin/sh\necho "herdr is down" >&2\nexit 1\n' >"$sl/down/herdr"
+chmod +x "$sl/stubs/herdr" "$sl/down/herdr"
+[ -x home/.claude/statusline.sh ] || fail "home/.claude/statusline.sh is not executable, so Claude Code cannot run it"
+[ "$(yq -p toml -o json mise.toml | yq -r '.dotfiles."~/.claude/statusline.sh"')" = home/.claude/statusline.sh ] \
+  || fail "mise.toml does not link ~/.claude/statusline.sh, which the shared statusLine runs"
+sl_run() { # $1: stub dir, $2: pane id or empty, $3: the JSON Claude Code sends
+  : >"$sl/log"
+  printf '%s' "$3" | SL_LOG=$sl/log HERDR_PANE_ID=$2 PATH=$1:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
+}
+sl_want() { # $1: input percentage, $2: expected line, $3: expected herdr arguments
+  sl_got=$(sl_run "$sl/stubs" w1:p1 '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":'"$1"'}}')
+  [ "$sl_got" = "$(printf '%b' "$2")" ] || fail "statusline at $1: printed $(printf '%s' "$sl_got" | od -c | head -3)"
+  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $3" ] \
+    || fail "statusline at $1: called herdr with: $(cat "$sl/log")"
+}
+sl_want 42.7 'Opus · ctx 42%' '--token ctx=ctx 42% --clear-token ctx_warn --clear-token ctx_high'
+sl_want 50 'Opus · \033[33mctx 50%\033[0m' '--clear-token ctx --token ctx_warn=ctx 50% --clear-token ctx_high'
+sl_want 80 'Opus · \033[31mctx 80%\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=ctx 80%'
+# Null before the first API response: no number, and all three cleared.
+sl_want null 'Opus' '--clear-token ctx --clear-token ctx_warn --clear-token ctx_high'
+# Outside herdr nothing is reported, and a herdr that fails keeps the line.
+[ "$(sl_run "$sl/stubs" "" '{"context_window":{"used_percentage":7}}')" = "ctx 7%" ] || fail "statusline outside herdr printed the wrong line"
+[ -s "$sl/log" ] && fail "statusline outside herdr called herdr: $(cat "$sl/log")"
+[ "$(sl_run "$sl/down" w1:p1 '{"context_window":{"used_percentage":7}}' 2>&1)" = "ctx 7%" ] \
+  || fail "statusline with a failing herdr did not print its line alone"
+sl_rows=$(yq -p toml -o json config/herdr/config.toml | jq -c '[.ui.sidebar.agents.rows_by_agent.claude[][] | if type == "object" then .token else . end | select(startswith("$ctx"))]')
+[ "$sl_rows" = '["$ctx","$ctx_warn","$ctx_high"]' ] \
+  || fail "herdr's Claude rows render $sl_rows, not the three tokens statusline.sh reports"
+ok "claude status line"
 
 # pi's settings. The provider and model are the pair that decides whether a
 # fresh Mac's first `pi` opens on a working model or on a login error, so both

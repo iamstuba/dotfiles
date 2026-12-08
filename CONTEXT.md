@@ -101,8 +101,12 @@ _Avoid_: assistant, AI, bot, LLM
 _Avoid_: CLAUDE.md, rules file, system prompt
 
 **Shared settings**:
-`home/.claude/settings.shared.json`, the Claude Code deny list every Mac gets. `setup-claude` adds its entries to the Mac's own `~/.claude/settings.json`, which is never tracked or linked because Claude Code and herdr write into it. The work Mac also gets `home/.claude/settings.work.json`, whose deny, ask and allow lists `setup-claude:work` merges the same way. Its allow list holds read-only Grafana Cloud connector tools, so auto mode runs them without a prompt. The rest of that file belongs to the Mac.
+`home/.claude/settings.shared.json`, the Claude Code deny list and status line every Mac gets. `setup-claude` adds its entries to the Mac's own `~/.claude/settings.json` and replaces that file's `statusLine`, which is never tracked or linked because Claude Code and herdr write into it. The work Mac also gets `home/.claude/settings.work.json`, whose deny, ask and allow lists `setup-claude:work` merges the same way. Its allow list holds read-only Grafana Cloud connector tools, so auto mode runs them without a prompt. The rest of that file belongs to the Mac.
 _Avoid_: settings template, base settings, tracked settings
+
+**Status line**:
+`home/.claude/statusline.sh`, which Claude Code runs after each message. It prints the model and the context percentage, and inside herdr reports the percentage as a pane token that herdr's agent sidebar shows beside each Claude session.
+_Avoid_: status bar, bottom bar, footer
 
 **Agent multiplexer**:
 The terminal layer that owns the panes coding agents run in and reports whether each is working, idle or blocked. Blocked means the agent waits on the user, such as at a permission prompt. herdr, on every Mac. Does not queue work or restart agents.

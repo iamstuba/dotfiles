@@ -1,14 +1,15 @@
 #!/bin/sh
-# Merges a fragment's permissions.deny, permissions.ask and permissions.allow
-# into ~/.claude/settings.json. setup-claude passes the shared fragment and
-# setup-claude:work the work one, so the two tasks run one merge and cannot
-# drift.
+# Merges a fragment's permissions.deny, permissions.ask and permissions.allow,
+# and its statusLine, into ~/.claude/settings.json. setup-claude passes the
+# shared fragment and setup-claude:work the work one, so the two tasks run one
+# merge and cannot drift.
 #
 # Every Mac keeps its own ~/.claude/settings.json, because Claude Code and
-# herdr write into it. The lists are the one part a Mac takes from the repo,
-# so this adds the fragment's entries to whatever is there and removes or
-# reorders nothing. It skips a list the fragment lacks, so a Mac never gains
-# an empty one. It rewrites the file only on a change, so a running Claude
+# herdr write into it. The lists and the status line are the parts a Mac
+# takes from the repo. This adds the fragment's list entries to whatever is
+# there and removes or reorders nothing. It skips a list the fragment lacks,
+# so a Mac never gains an empty one. A fragment's statusLine replaces the
+# Mac's whole, because the repo tracks the script it runs. It rewrites the file only on a change, so a running Claude
 # Code sees no needless write, and in place, so the mode survives.
 set -eu
 
@@ -37,6 +38,7 @@ jq --slurpfile frag "$fragment" '
         (.permissions[$list] // []) as $have
         | .permissions[$list] = $have + [$want[$list][] | select(IN($have[]) | not)]
       else . end)
+  | if $frag[0] | has("statusLine") then .statusLine = $frag[0].statusLine else . end
 ' "$settings" >"$merged"
 if ! jq -e --slurpfile old "$settings" '. == $old[0]' "$merged" >/dev/null; then
   cat "$merged" >"$settings"

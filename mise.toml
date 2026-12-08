@@ -43,6 +43,7 @@ min_version = "2026.8.15"  # last release that changed the dotfiles semantics we
 # setup-agents:herdr runs it. ~/.claude/settings.json is no link: tools write
 # into it, so setup-claude merges the shared keys instead.
 "~/.claude/CLAUDE.md" = "home/.agents/AGENTS.md"
+"~/.claude/statusline.sh" = "home/.claude/statusline.sh"  # the shared settings' statusLine runs it
 
 # herdr. file-level, because its config directory also holds the socket, the logs,
 # session.json and the installed plugins.
@@ -169,7 +170,7 @@ description = "Write the local git identity, profiles and SSH key; flip remotes 
 run = "{{ config_root }}/bin/setup-git"
 
 [tasks.setup-claude]
-description = "Merge the shared deny list into Claude Code's settings and install mattpocock-skills."
+description = "Merge the shared deny list and status line into Claude Code's settings and install mattpocock-skills."
 run = """
   set -eu
   "{{ config_root }}/bin/merge-claude-settings" "{{ config_root }}/home/.claude/settings.shared.json"
