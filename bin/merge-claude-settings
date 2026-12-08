@@ -1,6 +1,6 @@
 #!/bin/sh
-# Merges a fragment's permissions.deny and permissions.ask into
-# ~/.claude/settings.json. setup-claude passes the shared fragment and
+# Merges a fragment's permissions.deny, permissions.ask and permissions.allow
+# into ~/.claude/settings.json. setup-claude passes the shared fragment and
 # setup-claude:work the work one, so the two tasks run one merge and cannot
 # drift.
 #
@@ -32,7 +32,7 @@ merged=$(mktemp)
 trap 'rm -f "$merged"' EXIT
 jq --slurpfile frag "$fragment" '
   ($frag[0].permissions // {}) as $want
-  | reduce ("deny", "ask") as $list (.;
+  | reduce ("deny", "ask", "allow") as $list (.;
       if $want | has($list) then
         (.permissions[$list] // []) as $have
         | .permissions[$list] = $have + [$want[$list][] | select(IN($have[]) | not)]
