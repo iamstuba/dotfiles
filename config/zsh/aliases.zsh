@@ -41,6 +41,13 @@ alias gunwip='git rev-list --max-count=1 --format="%s" HEAD | grep -qe "--wip--"
 # Reviewing agent commits is the day job, so lazygit gets two keystrokes.
 alias lg='lazygit'
 
+# ------------------------------------------------------------------ claude --
+# Flags, because they beat any settings file a Mac may carry. --effort sets
+# only where a session starts, so /effort still works.
+alias co='claude --model opus --permission-mode auto --effort high'
+alias cs='claude --model sonnet --permission-mode auto --effort high'
+alias ch='claude --model haiku --permission-mode auto --effort high'
+
 # ----------------------------------------------------------------- listing --
 alias ll='eza --icons --git --all --long'  # hidden files too, as ls -al shows them
 
