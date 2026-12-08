@@ -1,5 +1,5 @@
 # herdr, diff only: everything omitted here stays at herdr's own default,
-# including the ctrl+b prefix and the whole [ui] block. herdr rewrites this
+# including the ctrl+b prefix. herdr rewrites this
 # file itself on onboarding, on a theme pick and on `config reset-keys`, and it
 # writes through the symlink rather than replacing it.
 
@@ -14,6 +14,17 @@ name = "tokyo-night"
 # Both default true and reach herdr.dev in the background.
 version_check = false
 manifest_check = false
+
+[ui]
+# The agent panel is the list of sessions, one tab per session, so the agents
+# that need the user go first instead of in workspace order.
+agent_panel_sort = "priority"
+
+[keys]
+# Steps along the agent panel. Both are unset by default and neither key is
+# one of herdr's.
+next_agent = "prefix+period"
+previous_agent = "prefix+comma"
 
 # The four actions herdr-annotate/lite publishes. None collides with herdr's
 # own bindings, which all hang off the ctrl+b prefix.
