@@ -127,8 +127,8 @@ run = """
   # every press. The build hook checks the binary only against SHA256SUMS from
   # the same release, which can be replaced, so its hash is pinned here too.
   # Only `mise run refresh-herdr-plugin` or a hand edit moves the two pins.
-  plugin_ref=7c8f5a177b8285dc56efc471ef04f7ab44a2b4b6
-  plugin_sha256=2234392a1cedf4b0b0561b4ca54da75aa5139df296dbd4e59371cf7fa201fab7
+  plugin_ref=d74b6a1545b8e41660159b750ebf1dee44045f88
+  plugin_sha256=9125a7c9dd771f8ee7773cd94683359e58af7cb8cc65e642e66367a3d133a737
   # The flags follow the repo, not the subcommand. herdr 0.9.0 folds anything
   # before the positional into the owner and exits 2.
   herdr plugin install plannotator/herdr-annotate/lite -y --ref "$plugin_ref"
