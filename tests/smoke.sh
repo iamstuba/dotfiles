@@ -3927,8 +3927,12 @@ if command -v mise >/dev/null 2>&1; then
   ln -s "$root/config/mise/config.toml" "$env_home/.config/mise/config.toml"
   ln -s "$root/config/mise/config.work.toml" "$env_home/.config/mise/config.work.toml"
   env_mise() { # $1: the env, then mise's arguments
+    # A parent mise leaves __MISE_ENV_GIVEN and __MISE_ENV_SELECTED. When
+    # MISE_ENV matches the given list, mise takes the parent's selection,
+    # which is empty when miserc.toml chose work. The global config dir then
+    # loads no overlay, and this HOME has no miserc.toml.
     (env_env=$1; shift
-     unset XDG_CONFIG_HOME
+     unset XDG_CONFIG_HOME __MISE_ENV_GIVEN __MISE_ENV_SELECTED
      cd "$env_home"
      HOME=$env_home MISE_ENV=$env_env MISE_CEILING_PATHS=$env_home MISE_OFFLINE=1 \
        mise "$@" 2>"$env_home/stderr")
@@ -4050,7 +4054,8 @@ if command -v mise >/dev/null 2>&1; then
   mkdir -p "$wire_home"
   wire_mise() { # $1: the env, then mise's arguments
     (wire_env=$1; shift
-     unset XDG_CONFIG_HOME MISE_TRUSTED_CONFIG_PATHS
+     # The parent mise's selection is dropped for the reason env_mise gives.
+     unset XDG_CONFIG_HOME MISE_TRUSTED_CONFIG_PATHS __MISE_ENV_GIVEN __MISE_ENV_SELECTED
      HOME=$wire_home MISE_STATE_DIR=$wire_state MISE_CEILING_PATHS=$mise_ceiling MISE_OFFLINE=1 \
        MISE_ENV=$wire_env mise "$@" 2>"$wire_home/stderr")
   }
