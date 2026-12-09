@@ -1975,7 +1975,7 @@ probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
   || fail "home/.claude/settings.shared.json holds more than permissions.deny and the statusLine command, which is all setup-claude merges"
 
 # The work Mac's lists, asserted whole for the reason the shared list is.
-# setup-claude:work merges only these three lists, so anything else in the file
+# setup-claude:work merges only these two lists, so anything else in the file
 # would be dropped silently.
 probe_yaml "claude work settings" home/.claude/settings.work.json '{
   "permissions.deny": [
@@ -2139,25 +2139,11 @@ probe_yaml "claude work settings" home/.claude/settings.work.json '{
     "Bash(git *push * :**)",
     "Bash(git *push *--mirror*)",
     "Bash(git *push *--prune*)",
-    "Bash(glab mr merge *)",
-    "mcp__claude_ai_Grafana_Cloud__query_sql"
-  ],
-  "permissions.allow": [
-    "mcp__claude_ai_Grafana_Cloud__get_*",
-    "mcp__claude_ai_Grafana_Cloud__list_*",
-    "mcp__claude_ai_Grafana_Cloud__query_*",
-    "mcp__claude_ai_Grafana_Cloud__search_*",
-    "mcp__claude_ai_Grafana_Cloud__alerting_rules_read",
-    "mcp__claude_ai_Grafana_Cloud__alerting_silences_read",
-    "mcp__claude_ai_Grafana_Cloud__analyze_loki_labels",
-    "mcp__claude_ai_Grafana_Cloud__check_datasources_health",
-    "mcp__claude_ai_Grafana_Cloud__describe_sql_table",
-    "mcp__claude_ai_Grafana_Cloud__diff_tempo_traces",
-    "mcp__claude_ai_Grafana_Cloud__generate_deeplink"
+    "Bash(glab mr merge *)"
   ]
 }'
-[ "$(yq -p json -o json -I0 'del(.permissions.deny, .permissions.ask, .permissions.allow) | [.. | select(tag != "!!map")] | length' home/.claude/settings.work.json)" = 0 ] \
-  || fail "home/.claude/settings.work.json holds more than permissions.deny, permissions.ask and permissions.allow, which setup-claude:work never merges"
+[ "$(yq -p json -o json -I0 'del(.permissions.deny, .permissions.ask) | [.. | select(tag != "!!map")] | length' home/.claude/settings.work.json)" = 0 ] \
+  || fail "home/.claude/settings.work.json holds more than permissions.deny and permissions.ask, which setup-claude:work never merges"
 # An entry in both fragments says one file is out of date, and the work Mac
 # would carry it once anyway.
 cc_both=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.shared.json \
@@ -2167,17 +2153,10 @@ cc_both=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.share
 [ "$cc_both" = "[]" ] || fail "claude work settings: in both fragments: $cc_both"
 # Claude Code reads a rule ending in :* as a literal prefix, so any other * in
 # it stops being a wildcard and the rule never matches.
-cc_prefix=$(jq -c -s '[.[].permissions | (.deny // [])[], (.ask // [])[], (.allow // [])[] | select(endswith(":*)"))]' \
+cc_prefix=$(jq -c -s '[.[].permissions | (.deny // [])[], (.ask // [])[] | select(endswith(":*)"))]' \
     home/.claude/settings.shared.json home/.claude/settings.work.json) \
   || fail "claude work settings: the prefix-syntax check could not read both fragments"
 [ "$cc_prefix" = "[]" ] || fail "claude work settings: rules ending in :* match as a literal prefix: $cc_prefix"
-# An allow rule skips the prompt for every tool it matches, so each names one
-# MCP server and a literal start of a tool name. A whole-server rule would
-# also allow that server's write tools.
-cc_allow=$(jq -c '[.permissions.allow // [] | .[] | select(test("^mcp__[A-Za-z0-9_-]+?__[A-Za-z0-9-][A-Za-z0-9_-]*\\*?$") | not)]' \
-    home/.claude/settings.work.json) \
-  || fail "claude work settings: the allow-rule check could not read the work fragment"
-[ "$cc_allow" = "[]" ] || fail "claude work settings: allow rules not anchored to one MCP server and a tool-name prefix: $cc_allow"
 
 # setup-claude, run the way mise runs it, in a temp HOME against a claude stub
 # that logs. CLAUDE_HAS names what the stub reports as present already.
@@ -2253,41 +2232,39 @@ setup_claude_work() {
 }
 ccw_deny=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.work.json)
 ccw_ask=$(yq -p json -o json -I0 '.permissions.ask' home/.claude/settings.work.json)
-ccw_allow=$(yq -p json -o json -I0 '.permissions.allow' home/.claude/settings.work.json)
 
 rm -rf "$cc/home"
 setup_claude_work
-[ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$ccw_deny,\"ask\":$ccw_ask,\"allow\":$ccw_allow}}" ] \
+[ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$ccw_deny,\"ask\":$ccw_ask}}" ] \
   || fail "setup-claude:work on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
 
 # After setup-claude, as bootstrap runs them: the work entries follow the shared ones.
 rm -rf "$cc/home"
 setup_claude "market plugin"
 setup_claude_work
-ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s '{permissions: {deny: add, ask: '"$ccw_ask"', allow: '"$ccw_allow"'}, statusLine: '"$cc_status"'}')
+ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s '{permissions: {deny: add, ask: '"$ccw_ask"'}, statusLine: '"$cc_status"'}')
 [ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "$ccw_want" ] \
   || fail "setup-claude:work after setup-claude wrote: $(cat "$cc/home/.claude/settings.json")"
 
 # A Mac's own keys and entries keep their place, and a work entry it already
 # has is neither moved nor added twice.
-printf '%s\n' '{"model": "opus", "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Bash(glab *token*)"], "ask": ["Bash(mine *)"], "allow": ["WebSearch", "mcp__claude_ai_Grafana_Cloud__get_*"]}}' \
+printf '%s\n' '{"model": "opus", "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Bash(glab *token*)"], "ask": ["Bash(mine *)"]}}' \
   >"$cc/home/.claude/settings.json"
 chmod 600 "$cc/home/.claude/settings.json"
 ccw_inode=$(stat -f %i "$cc/home/.claude/settings.json")
 setup_claude_work
-ccw_got=$(yq -p json -o json -I0 '[.model, .permissions.defaultMode, .permissions.deny[0:2], .permissions.ask[0], .permissions.allow[0:2]]' "$cc/home/.claude/settings.json")
-[ "$ccw_got" = '["opus","auto",["Read(mine)","Bash(glab *token*)"],"Bash(mine *)",["WebSearch","mcp__claude_ai_Grafana_Cloud__get_*"]]' ] \
+ccw_got=$(yq -p json -o json -I0 '[.model, .permissions.defaultMode, .permissions.deny[0:2], .permissions.ask[0]]' "$cc/home/.claude/settings.json")
+[ "$ccw_got" = '["opus","auto",["Read(mine)","Bash(glab *token*)"],"Bash(mine *)"]' ] \
   || fail "setup-claude:work lost or reordered a Mac's own settings: $ccw_got"
-ccw_lists=$(jq -c --argjson deny "$ccw_deny" --argjson ask "$ccw_ask" --argjson allow "$ccw_allow" '[
+ccw_lists=$(jq -c --argjson deny "$ccw_deny" --argjson ask "$ccw_ask" '[
     (.permissions.deny | length == (unique | length)), (.permissions.ask | length == (unique | length)),
-    (.permissions.allow | length == (unique | length)),
-    ($deny - .permissions.deny == []), ($ask - .permissions.ask == []), ($allow - .permissions.allow == []),
-    (.permissions.deny | length), (.permissions.ask | length), (.permissions.allow | length)
+    ($deny - .permissions.deny == []), ($ask - .permissions.ask == []),
+    (.permissions.deny | length), (.permissions.ask | length)
   ]' "$cc/home/.claude/settings.json")
-# The Mac's one own entry plus 57 work denies, its one own entry plus 103 work
-# asks, and its one own entry plus 11 work allows.
-[ "$ccw_lists" = "[true,true,true,true,true,true,58,104,12]" ] \
-  || fail "setup-claude:work left duplicates or missing entries (unique deny, ask and allow, all deny, ask and allow, counts): $ccw_lists"
+# The Mac's one own entry plus 57 work denies, and its one own entry plus 102
+# work asks.
+[ "$ccw_lists" = "[true,true,true,true,58,103]" ] \
+  || fail "setup-claude:work left duplicates or missing entries (unique deny, unique ask, all deny, all ask, counts): $ccw_lists"
 # A run that changes the file keeps its mode and inode. mktemp makes 600
 # files, so the mode alone would pass a merge that moved its temp file over.
 [ "$(stat -f %Lp "$cc/home/.claude/settings.json")" = 600 ] \

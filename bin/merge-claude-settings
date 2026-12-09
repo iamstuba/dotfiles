@@ -1,8 +1,8 @@
 #!/bin/sh
-# Merges a fragment's permissions.deny, permissions.ask and permissions.allow,
-# and its statusLine, into ~/.claude/settings.json. setup-claude passes the
-# shared fragment and setup-claude:work the work one, so the two tasks run one
-# merge and cannot drift.
+# Merges a fragment's permissions.deny and permissions.ask, and its
+# statusLine, into ~/.claude/settings.json. setup-claude passes the shared
+# fragment and setup-claude:work the work one, so the two tasks run one merge
+# and cannot drift.
 #
 # Every Mac keeps its own ~/.claude/settings.json, because Claude Code and
 # herdr write into it. The lists and the status line are the parts a Mac
@@ -33,7 +33,7 @@ merged=$(mktemp)
 trap 'rm -f "$merged"' EXIT
 jq --slurpfile frag "$fragment" '
   ($frag[0].permissions // {}) as $want
-  | reduce ("deny", "ask", "allow") as $list (.;
+  | reduce ("deny", "ask") as $list (.;
       if $want | has($list) then
         (.permissions[$list] // []) as $have
         | .permissions[$list] = $have + [$want[$list][] | select(IN($have[]) | not)]

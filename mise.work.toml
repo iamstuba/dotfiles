@@ -10,7 +10,7 @@
 "~/.local/share/colima/_templates/default.yaml" = "home/.local/share/colima/_templates/default.yaml"
 
 [tasks."setup-claude:work"]
-description = "Merge the work deny, ask and allow lists into Claude Code's settings."
+description = "Merge the work deny and ask lists into Claude Code's settings."
 run = '"{{ config_root }}/bin/merge-claude-settings" "{{ config_root }}/home/.claude/settings.work.json"'
 
 # This block has no command on purpose. A run would replace mise.toml's task instead of

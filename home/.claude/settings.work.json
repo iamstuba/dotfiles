@@ -174,22 +174,7 @@
       "Bash(git *push * :**)",
       "Bash(git *push *--mirror*)",
       "Bash(git *push *--prune*)",
-      "Bash(glab mr merge *)",
-
-      "mcp__claude_ai_Grafana_Cloud__query_sql"
-    ],
-    "allow": [
-      "mcp__claude_ai_Grafana_Cloud__get_*",
-      "mcp__claude_ai_Grafana_Cloud__list_*",
-      "mcp__claude_ai_Grafana_Cloud__query_*",
-      "mcp__claude_ai_Grafana_Cloud__search_*",
-      "mcp__claude_ai_Grafana_Cloud__alerting_rules_read",
-      "mcp__claude_ai_Grafana_Cloud__alerting_silences_read",
-      "mcp__claude_ai_Grafana_Cloud__analyze_loki_labels",
-      "mcp__claude_ai_Grafana_Cloud__check_datasources_health",
-      "mcp__claude_ai_Grafana_Cloud__describe_sql_table",
-      "mcp__claude_ai_Grafana_Cloud__diff_tempo_traces",
-      "mcp__claude_ai_Grafana_Cloud__generate_deeplink"
+      "Bash(glab mr merge *)"
     ]
   }
 }
