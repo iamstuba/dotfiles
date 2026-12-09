@@ -21,7 +21,7 @@ manifest_check = false
 agent_panel_sort = "priority"
 
 # herdr's default first row. The second is the text ~/.claude/statusline.sh
-# reports in place of the agent name, such as "claude 20% (14:32)": the
+# reports in place of the agent name, such as "claude · 20% (14:32)": the
 # context percentage and, while idle compaction applies, its clock time. It
 # reports one of the three names at a time, by level, so the whole text takes
 # the level's color without a numeric rule on a labelled value. Tokyo Night's

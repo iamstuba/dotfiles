@@ -2,7 +2,7 @@
 # Claude Code's status line: the model, the effort level and the tokens in
 # context against the window, such as "Opus 5.5 · Effort: high · Context:
 # 130k/1000k". Inside a herdr pane it also reports a pane token such as
-# "claude 20% (14:32)", so the agent sidebar shows every Claude session's
+# "claude · 20% (14:32)", so the agent sidebar shows every Claude session's
 # context at once.
 #
 # used_percentage counts against the auto-compact window, not the full one,
@@ -50,7 +50,7 @@ if [ "$warm" = true ] && [ "$ttl" = 1h ] && [ -n "$expires" ] && [ "$expires" -g
 fi
 
 if [ -n "${HERDR_PANE_ID:-}" ] && command -v herdr >/dev/null 2>&1; then
-  text=claude${pct:+ $pct%}${compact:+ ($compact)}
+  text=claude${pct:+ · $pct%}${compact:+ ($compact)}
   set --
   for name in ctx ctx_warn ctx_high; do
     if [ "$name" = "$level" ]; then

@@ -2327,9 +2327,9 @@ sl_want() { # $1: used_percentage, $2: total_input_tokens, $3: expected line, $4
 }
 # used_percentage counts against the auto-compact window, so it runs ahead of
 # tokens/size and picks the color on its own.
-sl_want 19.9 150000 'Opus · Effort: high · Context: 150k/1000k' '--token ctx=claude 19% --clear-token ctx_warn --clear-token ctx_high'
-sl_want 20 180499 'Opus · Effort: high · \033[33mContext: 180k/1000k\033[0m' '--clear-token ctx --token ctx_warn=claude 20% --clear-token ctx_high'
-sl_want 35 320500 'Opus · Effort: high · \033[31mContext: 321k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=claude 35%'
+sl_want 19.9 150000 'Opus · Effort: high · Context: 150k/1000k' '--token ctx=claude · 19% --clear-token ctx_warn --clear-token ctx_high'
+sl_want 20 180499 'Opus · Effort: high · \033[33mContext: 180k/1000k\033[0m' '--clear-token ctx --token ctx_warn=claude · 20% --clear-token ctx_high'
+sl_want 35 320500 'Opus · Effort: high · \033[31mContext: 321k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=claude · 35%'
 # Null before the first API response: no context part, and the sidebar keeps
 # the agent name.
 sl_want null 0 'Opus · Effort: high' '--token ctx=claude --clear-token ctx_warn --clear-token ctx_high'
@@ -2358,7 +2358,7 @@ sl_cache() { # $1: total_input_tokens, $2: prompt_cache JSON, $3: threshold env 
 sl_on='{"warm":true,"ttl":"1h","expires_at":'"$sl_exp"'}'
 [ "$(sl_cache 200000 "$sl_on" "")" = "Opus · Context: 200k/1000k · Idle compact: $sl_at" ] \
   || fail "statusline at 200k tokens with a warm 1h cache printed: $(sl_cache 200000 "$sl_on" "")"
-[ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx --token ctx=claude 10% ($sl_at) --clear-token ctx_warn --clear-token ctx_high" ] \
+[ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx --token ctx=claude · 10% ($sl_at) --clear-token ctx_warn --clear-token ctx_high" ] \
   || fail "statusline reported idle compaction to herdr as: $(cat "$sl/log")"
 for sl_case in \
   "199999|$sl_on|" \
@@ -2368,7 +2368,7 @@ for sl_case in \
   "99999|$sl_on|50000"; do
   sl_out=$(sl_cache "${sl_case%%|*}" "$(printf '%s' "$sl_case" | cut -d'|' -f2)" "${sl_case##*|}")
   case $sl_out in *Idle*) fail "statusline showed idle compaction for $sl_case: $sl_out" ;; esac
-  grep -q -- '--token ctx=claude 10% --' "$sl/log" || fail "statusline reported idle compaction to herdr for $sl_case: $(cat "$sl/log")"
+  grep -q -- '--token ctx=claude · 10% --' "$sl/log" || fail "statusline reported idle compaction to herdr for $sl_case: $(cat "$sl/log")"
 done
 # The threshold variable lowers the bar to its own value.
 case $(sl_cache 150000 "$sl_on" 150000) in *"Idle compact: $sl_at") ;; *) fail "statusline ignored CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=150000" ;; esac
