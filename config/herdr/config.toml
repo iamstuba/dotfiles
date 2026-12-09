@@ -23,11 +23,12 @@ agent_panel_sort = "priority"
 # herdr's default rows, plus the context percentage that
 # ~/.claude/statusline.sh reports. It reports one of the three names at a
 # time, by level, so the colors need no numeric rule on a labelled value.
-# Tokyo Night's yellow and red.
+# Tokyo Night's yellow and red. $compact is the clock time idle compaction
+# runs at, present only while it applies.
 [ui.sidebar.agents.rows_by_agent]
 claude = [
   ["state_icon", "machine", "workspace", "tab"],
-  ["agent", "$ctx", { token = "$ctx_warn", fg = "#e0af68" }, { token = "$ctx_high", fg = "#f7768e", bold = true }],
+  ["agent", "$ctx", { token = "$ctx_warn", fg = "#e0af68" }, { token = "$ctx_high", fg = "#f7768e", bold = true }, "$compact"],
 ]
 
 [keys]

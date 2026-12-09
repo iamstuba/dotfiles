@@ -2345,7 +2345,8 @@ sl_run() { # $1: stub dir, $2: pane id or empty, $3: the JSON Claude Code sends
 sl_want() { # $1: used_percentage, $2: total_input_tokens, $3: expected line, $4: expected herdr arguments
   sl_got=$(sl_run "$sl/stubs" w1:p1 '{"model":{"display_name":"Opus"},"effort":{"level":"high"},"context_window":{"used_percentage":'"$1"',"total_input_tokens":'"$2"',"context_window_size":1000000}}')
   [ "$sl_got" = "$(printf '%b' "$3")" ] || fail "statusline at $1: printed $(printf '%s' "$sl_got" | od -c | head -3)"
-  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $4" ] \
+  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $4
+pane report-metadata w1:p1 --source user:claude-cache --clear-token compact" ] \
     || fail "statusline at $1: called herdr with: $(cat "$sl/log")"
 }
 # used_percentage counts against the auto-compact window, so it runs ahead of
@@ -2368,6 +2369,35 @@ sl_bare='{"model":{"display_name":"Haiku"},"context_window":{"used_percentage":7
 sl_rows=$(yq -p toml -o json config/herdr/config.toml | jq -c '[.ui.sidebar.agents.rows_by_agent.claude[][] | if type == "object" then .token else . end | select(startswith("$ctx"))]')
 [ "$sl_rows" = '["$ctx","$ctx_warn","$ctx_high"]' ] \
   || fail "herdr's Claude rows render $sl_rows, not the three tokens statusline.sh reports"
+# Idle compaction shows as the cache's expiry, only for a warm one-hour cache
+# at or above the token threshold, and herdr drops it at that time.
+sl_exp=$(($(date +%s) + 1800))
+sl_at=$(date -r "$sl_exp" +%H:%M)
+sl_cache() { # $1: total_input_tokens, $2: prompt_cache JSON, $3: threshold env or empty
+  : >"$sl/log"
+  printf '%s' '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":10,"total_input_tokens":'"$1"',"context_window_size":1000000},"prompt_cache":'"$2"'}' \
+    | SL_LOG=$sl/log HERDR_PANE_ID=w1:p1 CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=$3 PATH=$sl/stubs:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
+}
+sl_on='{"warm":true,"ttl":"1h","expires_at":'"$sl_exp"'}'
+[ "$(sl_cache 200000 "$sl_on" "")" = "Opus · Context: 200k/1000k · Idle compact: $sl_at" ] \
+  || fail "statusline at 200k tokens with a warm 1h cache printed: $(sl_cache 200000 "$sl_on" "")"
+sl_ttl=$(sed -n 's/^pane report-metadata w1:p1 --source user:claude-cache --token compact=compact '"$sl_at"' --ttl-ms \([0-9]*\)$/\1/p' "$sl/log")
+[ -n "$sl_ttl" ] && [ "$sl_ttl" -gt 1790000 ] && [ "$sl_ttl" -le 1800000 ] \
+  || fail "statusline reported idle compaction to herdr as: $(cat "$sl/log")"
+for sl_case in \
+  "199999|$sl_on|" \
+  "250000|{\"warm\":true,\"ttl\":\"5m\",\"expires_at\":$sl_exp}|" \
+  "250000|{\"warm\":false,\"ttl\":\"1h\",\"expires_at\":null}|" \
+  "250000|{\"warm\":true,\"ttl\":\"1h\",\"expires_at\":1}|" \
+  "99999|$sl_on|50000"; do
+  sl_out=$(sl_cache "${sl_case%%|*}" "$(printf '%s' "$sl_case" | cut -d'|' -f2)" "${sl_case##*|}")
+  case $sl_out in *Idle*) fail "statusline showed idle compaction for $sl_case: $sl_out" ;; esac
+  grep -q 'user:claude-cache --clear-token compact$' "$sl/log" || fail "statusline did not clear compact for $sl_case: $(cat "$sl/log")"
+done
+# The threshold variable lowers the bar to its own value.
+case $(sl_cache 150000 "$sl_on" 150000) in *"Idle compact: $sl_at") ;; *) fail "statusline ignored CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=150000" ;; esac
+yq -p toml -o json config/herdr/config.toml | jq -e '.ui.sidebar.agents.rows_by_agent.claude[] | index("$compact")' >/dev/null \
+  || fail "herdr's Claude rows do not render \$compact, which statusline.sh reports"
 ok "claude status line"
 
 # pi's settings. The provider and model are the pair that decides whether a
