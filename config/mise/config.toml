@@ -96,15 +96,29 @@ run = """
   fi
 """
 
+[tasks."update:unslop"]
+description = "Refetch the unslop rules into the shared agent instructions and show what changed."
+# refresh-unslop is a repo task, so outside the repo only -C finds it.
+# ~/.claude/CLAUDE.md links to the file, so new upstream text is live before
+# anyone reviews it. The diff puts that text in the run's output.
+run = """
+  set -eu
+  repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
+  mise -C "$repo" run refresh-unslop
+  git -C "$repo" --no-pager diff -- home/.agents/AGENTS.md
+"""
+
 [tasks."update:all"]
 description = "Everything, in order."
 # A run array is serial; depends may run in parallel. dotfiles first, because
-# update:plugins writes a tracked lockfile.
+# update:plugins and update:unslop write tracked files. update:unslop goes
+# last, so a failed fetch stops nothing else.
 run = [
   { task = "update:dotfiles" },
   { task = "update:tools" },
   { task = "update:apps" },
   { task = "update:plugins" },
+  { task = "update:unslop" },
 ]
 
 [tasks."setup-agents:herdr"]

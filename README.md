@@ -73,7 +73,8 @@ mise run update:all
 
 Runs, in order: `update:dotfiles` (fast-forward this repo when on main), `update:tools`
 (mise and every tool mise installs, a list of outdated herdr integrations, and on a
-personal Mac pi's extensions), `update:apps` (every Homebrew package), `update:plugins` (Neovim). Run `mise upgrade --dry-run`
+personal Mac pi's extensions), `update:apps` (every Homebrew package), `update:plugins` (Neovim), `update:unslop` (the unslop rules in the shared agent
+instructions, with their diff). Run `mise upgrade --dry-run`
 and `bin/brew-packages upgrade --dry-run` first on a new Mac.
 
 A tool set to `latest` stays on the version it first installed. Bootstrap and
