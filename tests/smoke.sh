@@ -2317,7 +2317,7 @@ chmod +x "$sl/stubs/herdr" "$sl/down/herdr"
   || fail "mise.toml does not link ~/.claude/statusline.sh, which the shared statusLine runs"
 sl_run() { # $1: stub dir, $2: pane id or empty, $3: the JSON Claude Code sends
   : >"$sl/log"
-  printf '%s' "$3" | SL_LOG=$sl/log HERDR_PANE_ID=$2 PATH=$1:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
+  printf '%s' "$3" | SL_LOG=$sl/log XDG_STATE_HOME=$sl/state HERDR_PANE_ID=$2 PATH=$1:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
 }
 sl_want() { # $1: used_percentage, $2: total_input_tokens, $3: expected line, $4: expected herdr arguments
   sl_got=$(sl_run "$sl/stubs" w1:p1 '{"model":{"display_name":"Opus"},"effort":{"level":"high"},"context_window":{"used_percentage":'"$1"',"total_input_tokens":'"$2"',"context_window_size":1000000}}')
@@ -2353,7 +2353,7 @@ sl_at=$(date -r "$sl_exp" +%H:%M)
 sl_cache() { # $1: total_input_tokens, $2: prompt_cache JSON, $3: threshold env or empty
   : >"$sl/log"
   printf '%s' '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":10,"total_input_tokens":'"$1"',"context_window_size":1000000},"prompt_cache":'"$2"'}' \
-    | SL_LOG=$sl/log HERDR_PANE_ID=w1:p1 CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=$3 PATH=$sl/stubs:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
+    | SL_LOG=$sl/log XDG_STATE_HOME=$sl/state HERDR_PANE_ID=w1:p1 CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=$3 PATH=$sl/stubs:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
 }
 sl_on='{"warm":true,"ttl":"1h","expires_at":'"$sl_exp"'}'
 [ "$(sl_cache 200000 "$sl_on" "")" = "Opus · Context: 200k/1000k · Idle compact: $sl_at" ] \
@@ -2372,7 +2372,42 @@ for sl_case in \
 done
 # The threshold variable lowers the bar to its own value.
 case $(sl_cache 150000 "$sl_on" 150000) in *"Idle compact: $sl_at") ;; *) fail "statusline ignored CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=150000" ;; esac
+# The sidebar shows the session cost in cents, under a decimal-comma locale
+# too, and none before the first response.
+sl_run "$sl/stubs" w1:p1 '{"context_window":{"used_percentage":12},"cost":{"total_cost_usd":1.2345}}' >/dev/null
+grep -q -- '--token ctx=claude · 12% · \$1.23 --' "$sl/log" || fail "statusline reported the cost as: $(cat "$sl/log")"
+sl_run "$sl/stubs" w1:p1 '{"cost":{"total_cost_usd":0.004}}' >/dev/null
+grep -q -- '--token ctx=claude --' "$sl/log" || fail "statusline reported a zero cost: $(cat "$sl/log")"
+(export LC_ALL=fi_FI.UTF-8; sl_run "$sl/stubs" w1:p1 '{"cost":{"total_cost_usd":0.07}}' >/dev/null)
+grep -q -- '--token ctx=claude · \$0.07 --' "$sl/log" || fail "statusline reported 7 cents as: $(cat "$sl/log")"
 ok "claude status line"
+
+# The account's limits pass through a state file to usage.sh, which herdr's
+# tab bar runs. A session without limits keeps the last ones, and a window
+# past its reset drops out.
+[ -x home/.claude/usage.sh ] || fail "home/.claude/usage.sh is not executable, so herdr's tab bar cannot run it"
+[ "$(yq -p toml -o json mise.toml | yq -r '.dotfiles."~/.claude/usage.sh"')" = home/.claude/usage.sh ] \
+  || fail "mise.toml does not link ~/.claude/usage.sh, which herdr's tab bar runs"
+[ "$(yq -p toml -o json config/herdr/config.toml | jq -r '.ui.tab_bar_right[] | select(.type == "command") | .command')" = "~/.claude/usage.sh" ] \
+  || fail "herdr's tab bar does not run ~/.claude/usage.sh"
+us_run() { XDG_STATE_HOME=$sl/state PATH=/usr/bin:/bin home/.claude/usage.sh; }
+rm -f "$sl/state/claude-statusline/usage"
+[ -z "$(us_run)" ] || fail "usage.sh printed without a state file: $(us_run)"
+us_5h=$(($(date +%s) + 3600)) us_7d=$(($(date +%s) + 86400))
+sl_run "$sl/stubs" "" '{"rate_limits":{"five_hour":{"used_percentage":42.7,"resets_at":'"$us_5h"'},"seven_day":{"used_percentage":18,"resets_at":'"$us_7d"'}}}' >/dev/null
+us_want="Claude 5h 42% ($(date -r "$us_5h" +%H:%M)) · 7d 18% ($(LC_ALL=C date -r "$us_7d" +%a))"
+[ "$(us_run)" = "$us_want" ] || fail "usage.sh printed: $(us_run)"
+sl_run "$sl/stubs" "" '{"model":{"display_name":"Opus"}}' >/dev/null
+[ "$(us_run)" = "$us_want" ] || fail "a session without limits replaced the saved ones: $(us_run)"
+printf '%s\n' "10 1 18 $us_7d - - - -" >"$sl/state/claude-statusline/usage"
+[ "$(us_run)" = "Claude 7d 18% ($(LC_ALL=C date -r "$us_7d" +%a))" ] || fail "usage.sh kept a window past its reset: $(us_run)"
+sl_run "$sl/stubs" "" '{"rate_limits":{"spend_limit":{"used_percentage":63,"resets_at":'"$us_7d"'}}}' >/dev/null
+[ "$(us_run)" = "Claude spend 63%" ] || fail "usage.sh printed a spend limit without dollars as: $(us_run)"
+sl_run "$sl/stubs" "" '{"rate_limits":{"spend_limit":{"used_percentage":63,"resets_at":'"$us_7d"',"used_usd":314.12,"limit_usd":500}}}' >/dev/null
+[ "$(us_run)" = 'Claude $314/$500' ] || fail "usage.sh printed a spend limit as: $(us_run)"
+printf '%s\n' '$(x) 1' >"$sl/state/claude-statusline/usage"
+[ -z "$(us_run)" ] || fail "usage.sh printed a malformed state file: $(us_run)"
+ok "claude usage in herdr's tab bar"
 
 # pi's settings. The provider and model are the pair that decides whether a
 # fresh Mac's first `pi` opens on a working model or on a login error, so both

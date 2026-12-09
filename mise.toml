@@ -44,6 +44,7 @@ min_version = "2026.8.15"  # last release that changed the dotfiles semantics we
 # into it, so setup-claude merges the shared keys instead.
 "~/.claude/CLAUDE.md" = "home/.agents/AGENTS.md"
 "~/.claude/statusline.sh" = "home/.claude/statusline.sh"  # the shared settings' statusLine runs it
+"~/.claude/usage.sh" = "home/.claude/usage.sh"  # herdr's tab bar runs it
 
 # herdr. file-level, because its config directory also holds the socket, the logs,
 # session.json and the installed plugins.

@@ -15,6 +15,12 @@
 # need a bare number. config.toml gives ctx_warn and ctx_high their colors;
 # one call sets one name and clears the other two.
 #
+# The sidebar text also carries the session's estimated cost at list price,
+# such as "claude · 20% (14:32) · $1.23". The account's rate limits are the
+# same in every session, so they go to a state file instead, which
+# ~/.claude/usage.sh prints in herdr's tab bar. The last session to get an API
+# response wins, and a session with no limits yet leaves the file alone.
+#
 # Idle compaction summarizes a long conversation shortly before its one-hour
 # prompt cache expires. The line and the sidebar show that expiry as a clock
 # time, which stays right while Claude Code is idle and runs nothing. Claude
@@ -30,7 +36,13 @@ eval "$(jq -r '@sh "model=\(.model.display_name // "")
   size=\(.context_window.context_window_size // 0)
   warm=\(.prompt_cache.warm // false)
   ttl=\(.prompt_cache.ttl // "")
-  expires=\(.prompt_cache.expires_at // "" | if type == "number" then floor else . end)"')"
+  expires=\(.prompt_cache.expires_at // "" | if type == "number" then floor else . end)
+  cents=\(.cost.total_cost_usd // 0 | if type == "number" then . * 100 | round else 0 end)
+  limits=\([.rate_limits.five_hour.used_percentage, .rate_limits.five_hour.resets_at,
+    .rate_limits.seven_day.used_percentage, .rate_limits.seven_day.resets_at,
+    .rate_limits.spend_limit.used_percentage, .rate_limits.spend_limit.resets_at,
+    .rate_limits.spend_limit.used_usd, .rate_limits.spend_limit.limit_usd]
+    | map(if type == "number" then floor | tostring else "-" end) | join(" "))"')"
 
 level=ctx color=
 if [ -n "$pct" ]; then
@@ -49,8 +61,22 @@ if [ "$warm" = true ] && [ "$ttl" = 1h ] && [ -n "$expires" ] && [ "$expires" -g
   compact=$(date -r "$expires" +%H:%M)
 fi
 
+# Cents, because printf's %.2f writes the locale's decimal comma.
+cost=
+[ "$cents" -gt 0 ] && cost=\$$((cents / 100)).$(printf %02d $((cents % 100)))
+
+# One temporary file per run, so two sessions writing at once never leave a
+# torn line.
+if [ "$limits" != "- - - - - - - -" ]; then
+  # Its own folder, since Claude Code keeps its locks in .../state/claude.
+  state=${XDG_STATE_HOME:-$HOME/.local/state}/claude-statusline
+  mkdir -p "$state" 2>/dev/null \
+    && printf '%s\n' "$limits" >"$state/usage.$$" 2>/dev/null \
+    && mv -f "$state/usage.$$" "$state/usage" 2>/dev/null
+fi
+
 if [ -n "${HERDR_PANE_ID:-}" ] && command -v herdr >/dev/null 2>&1; then
-  text=claude${pct:+ · $pct%}${compact:+ ($compact)}
+  text=claude${pct:+ · $pct%}${compact:+ ($compact)}${cost:+ · $cost}
   set --
   for name in ctx ctx_warn ctx_high; do
     if [ "$name" = "$level" ]; then

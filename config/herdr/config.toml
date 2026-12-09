@@ -20,9 +20,18 @@ manifest_check = false
 # that need the user go first instead of in workspace order.
 agent_panel_sort = "priority"
 
+# The Claude account's rate limits, which every session shares, so they sit
+# once in the tab bar rather than on each sidebar row. statusline.sh saves
+# them and usage.sh prints them. herdr strips the colors from a command's
+# output.
+tab_bar_right = [
+  { type = "command", command = "~/.claude/usage.sh", interval_seconds = 5, timeout_seconds = 2 },
+]
+
 # herdr's default first row. The second is the text ~/.claude/statusline.sh
-# reports in place of the agent name, such as "claude · 20% (14:32)": the
-# context percentage and, while idle compaction applies, its clock time. It
+# reports in place of the agent name, such as "claude · 20% (14:32) · $1.23":
+# the context percentage, while idle compaction applies its clock time, and
+# the session's estimated cost. It
 # reports one of the three names at a time, by level, so the whole text takes
 # the level's color without a numeric rule on a labelled value. Tokyo Night's
 # yellow and red.
