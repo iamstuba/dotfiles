@@ -1,24 +1,24 @@
 #!/bin/sh
 # Claude Code's status line: the model, the effort level and the tokens in
 # context against the window, such as "Opus 5.5 · Effort: high · Context:
-# 130k/1000k". Inside a herdr pane it also reports the context percentage as a
-# pane token, so the agent sidebar shows every Claude session's context at
-# once.
+# 130k/1000k". Inside a herdr pane it also reports a pane token such as
+# "claude 20% (14:32)", so the agent sidebar shows every Claude session's
+# context at once.
 #
 # used_percentage counts against the auto-compact window, not the full one,
 # so it can exceed tokens/size. The line colors the context by it, since
 # auto-compact is the limit that acts, and leaves the number to the sidebar.
 #
-# The token name carries the level, because herdr's numeric rules need a bare
-# number and the sidebar has no literal text to label one. config.toml gives
-# ctx_warn and ctx_high their colors; one call sets one name and clears the
-# other two.
+# The token holds the whole sidebar text, agent name included, because herdr
+# colors a token only by its own value and never colors the separators
+# between tokens. Its name carries the level, because herdr's numeric rules
+# need a bare number. config.toml gives ctx_warn and ctx_high their colors;
+# one call sets one name and clears the other two.
 #
 # Idle compaction summarizes a long conversation shortly before its one-hour
 # prompt cache expires. The line and the sidebar show that expiry as a clock
-# time, which stays right while Claude Code is idle and runs nothing. herdr
-# drops the token itself at expiry, under a source of its own so the ctx
-# tokens stay.
+# time, which stays right while Claude Code is idle and runs nothing. Claude
+# Code reruns this script when the cache reaches expires_at, which drops it.
 set -u
 
 # Effort is absent for a model without the parameter, and the context fields
@@ -50,10 +50,11 @@ if [ "$warm" = true ] && [ "$ttl" = 1h ] && [ -n "$expires" ] && [ "$expires" -g
 fi
 
 if [ -n "${HERDR_PANE_ID:-}" ] && command -v herdr >/dev/null 2>&1; then
+  text=claude${pct:+ $pct%}${compact:+ ($compact)}
   set --
   for name in ctx ctx_warn ctx_high; do
-    if [ -n "$pct" ] && [ "$name" = "$level" ]; then
-      set -- "$@" --token "$name=ctx $pct%"
+    if [ "$name" = "$level" ]; then
+      set -- "$@" --token "$name=$text"
     else
       set -- "$@" --clear-token "$name"
     fi
@@ -61,12 +62,6 @@ if [ -n "${HERDR_PANE_ID:-}" ] && command -v herdr >/dev/null 2>&1; then
   # Its output would land in the status line, and a herdr that is down must
   # not blank the line.
   herdr pane report-metadata "$HERDR_PANE_ID" --source user:claude-ctx "$@" >/dev/null 2>&1 || :
-  if [ -n "$compact" ]; then
-    set -- --token "compact=compact $compact" --ttl-ms "$(((expires - now) * 1000))"
-  else
-    set -- --clear-token compact
-  fi
-  herdr pane report-metadata "$HERDR_PANE_ID" --source user:claude-cache "$@" >/dev/null 2>&1 || :
 fi
 
 line=$model

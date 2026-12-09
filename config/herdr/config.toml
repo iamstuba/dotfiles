@@ -20,15 +20,16 @@ manifest_check = false
 # that need the user go first instead of in workspace order.
 agent_panel_sort = "priority"
 
-# herdr's default rows, plus the context percentage that
-# ~/.claude/statusline.sh reports. It reports one of the three names at a
-# time, by level, so the colors need no numeric rule on a labelled value.
-# Tokyo Night's yellow and red. $compact is the clock time idle compaction
-# runs at, present only while it applies.
+# herdr's default first row. The second is the text ~/.claude/statusline.sh
+# reports in place of the agent name, such as "claude 20% (14:32)": the
+# context percentage and, while idle compaction applies, its clock time. It
+# reports one of the three names at a time, by level, so the whole text takes
+# the level's color without a numeric rule on a labelled value. Tokyo Night's
+# yellow and red.
 [ui.sidebar.agents.rows_by_agent]
 claude = [
   ["state_icon", "machine", "workspace", "tab"],
-  ["agent", "$ctx", { token = "$ctx_warn", fg = "#e0af68" }, { token = "$ctx_high", fg = "#f7768e", bold = true }, "$compact"],
+  ["$ctx", { token = "$ctx_warn", fg = "#e0af68" }, { token = "$ctx_high", fg = "#f7768e", bold = true }],
 ]
 
 [keys]

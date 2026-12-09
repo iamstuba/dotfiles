@@ -2322,17 +2322,17 @@ sl_run() { # $1: stub dir, $2: pane id or empty, $3: the JSON Claude Code sends
 sl_want() { # $1: used_percentage, $2: total_input_tokens, $3: expected line, $4: expected herdr arguments
   sl_got=$(sl_run "$sl/stubs" w1:p1 '{"model":{"display_name":"Opus"},"effort":{"level":"high"},"context_window":{"used_percentage":'"$1"',"total_input_tokens":'"$2"',"context_window_size":1000000}}')
   [ "$sl_got" = "$(printf '%b' "$3")" ] || fail "statusline at $1: printed $(printf '%s' "$sl_got" | od -c | head -3)"
-  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $4
-pane report-metadata w1:p1 --source user:claude-cache --clear-token compact" ] \
+  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $4" ] \
     || fail "statusline at $1: called herdr with: $(cat "$sl/log")"
 }
 # used_percentage counts against the auto-compact window, so it runs ahead of
 # tokens/size and picks the color on its own.
-sl_want 19.9 150000 'Opus · Effort: high · Context: 150k/1000k' '--token ctx=ctx 19% --clear-token ctx_warn --clear-token ctx_high'
-sl_want 20 180499 'Opus · Effort: high · \033[33mContext: 180k/1000k\033[0m' '--clear-token ctx --token ctx_warn=ctx 20% --clear-token ctx_high'
-sl_want 35 320500 'Opus · Effort: high · \033[31mContext: 321k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=ctx 35%'
-# Null before the first API response: no context part, and all three cleared.
-sl_want null 0 'Opus · Effort: high' '--clear-token ctx --clear-token ctx_warn --clear-token ctx_high'
+sl_want 19.9 150000 'Opus · Effort: high · Context: 150k/1000k' '--token ctx=claude 19% --clear-token ctx_warn --clear-token ctx_high'
+sl_want 20 180499 'Opus · Effort: high · \033[33mContext: 180k/1000k\033[0m' '--clear-token ctx --token ctx_warn=claude 20% --clear-token ctx_high'
+sl_want 35 320500 'Opus · Effort: high · \033[31mContext: 321k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=claude 35%'
+# Null before the first API response: no context part, and the sidebar keeps
+# the agent name.
+sl_want null 0 'Opus · Effort: high' '--token ctx=claude --clear-token ctx_warn --clear-token ctx_high'
 # A model without effort drops that part. Outside herdr nothing is reported,
 # and a herdr that fails keeps the line.
 sl_bare='{"model":{"display_name":"Haiku"},"context_window":{"used_percentage":7,"total_input_tokens":14000,"context_window_size":200000}}'
@@ -2347,7 +2347,7 @@ sl_rows=$(yq -p toml -o json config/herdr/config.toml | jq -c '[.ui.sidebar.agen
 [ "$sl_rows" = '["$ctx","$ctx_warn","$ctx_high"]' ] \
   || fail "herdr's Claude rows render $sl_rows, not the three tokens statusline.sh reports"
 # Idle compaction shows as the cache's expiry, only for a warm one-hour cache
-# at or above the token threshold, and herdr drops it at that time.
+# at or above the token threshold.
 sl_exp=$(($(date +%s) + 1800))
 sl_at=$(date -r "$sl_exp" +%H:%M)
 sl_cache() { # $1: total_input_tokens, $2: prompt_cache JSON, $3: threshold env or empty
@@ -2358,8 +2358,7 @@ sl_cache() { # $1: total_input_tokens, $2: prompt_cache JSON, $3: threshold env 
 sl_on='{"warm":true,"ttl":"1h","expires_at":'"$sl_exp"'}'
 [ "$(sl_cache 200000 "$sl_on" "")" = "Opus · Context: 200k/1000k · Idle compact: $sl_at" ] \
   || fail "statusline at 200k tokens with a warm 1h cache printed: $(sl_cache 200000 "$sl_on" "")"
-sl_ttl=$(sed -n 's/^pane report-metadata w1:p1 --source user:claude-cache --token compact=compact '"$sl_at"' --ttl-ms \([0-9]*\)$/\1/p' "$sl/log")
-[ -n "$sl_ttl" ] && [ "$sl_ttl" -gt 1790000 ] && [ "$sl_ttl" -le 1800000 ] \
+[ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx --token ctx=claude 10% ($sl_at) --clear-token ctx_warn --clear-token ctx_high" ] \
   || fail "statusline reported idle compaction to herdr as: $(cat "$sl/log")"
 for sl_case in \
   "199999|$sl_on|" \
@@ -2369,12 +2368,10 @@ for sl_case in \
   "99999|$sl_on|50000"; do
   sl_out=$(sl_cache "${sl_case%%|*}" "$(printf '%s' "$sl_case" | cut -d'|' -f2)" "${sl_case##*|}")
   case $sl_out in *Idle*) fail "statusline showed idle compaction for $sl_case: $sl_out" ;; esac
-  grep -q 'user:claude-cache --clear-token compact$' "$sl/log" || fail "statusline did not clear compact for $sl_case: $(cat "$sl/log")"
+  grep -q -- '--token ctx=claude 10% --' "$sl/log" || fail "statusline reported idle compaction to herdr for $sl_case: $(cat "$sl/log")"
 done
 # The threshold variable lowers the bar to its own value.
 case $(sl_cache 150000 "$sl_on" 150000) in *"Idle compact: $sl_at") ;; *) fail "statusline ignored CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=150000" ;; esac
-yq -p toml -o json config/herdr/config.toml | jq -e '.ui.sidebar.agents.rows_by_agent.claude[] | index("$compact")' >/dev/null \
-  || fail "herdr's Claude rows do not render \$compact, which statusline.sh reports"
 ok "claude status line"
 
 # pi's settings. The provider and model are the pair that decides whether a
