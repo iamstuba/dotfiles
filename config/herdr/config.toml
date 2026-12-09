@@ -20,13 +20,18 @@ manifest_check = false
 # that need the user go first instead of in workspace order.
 agent_panel_sort = "priority"
 
-# The Claude account's rate limits, which every session shares, so they sit
-# once in the tab bar rather than on each sidebar row. statusline.sh saves
-# them and usage.sh prints them. herdr strips the colors from a command's
-# output.
+# No status: this entry is the timer that reports the Claude account's usage
+# credits and rate limits to the sidebar's first space, and it prints nothing.
+# Every session shares those numbers, so they sit once there rather than on
+# each agent row. A fetch can take up to 8 seconds, hence the timeout.
 tab_bar_right = [
-  { type = "command", command = "~/.claude/usage.sh", interval_seconds = 5, timeout_seconds = 2 },
+  { type = "command", command = "~/.claude/usage.sh --sidebar", interval_seconds = 5, timeout_seconds = 15 },
 ]
+
+# herdr's default rows and a third for the usage, which only the first space
+# has a value for, so the row disappears from the others.
+[ui.sidebar.spaces]
+rows = [["state_icon", "workspace"], ["branch", "git_status"], ["$claude_usage"]]
 
 # herdr's default first row. The second is the text ~/.claude/statusline.sh
 # reports in place of the agent name, such as "claude · 20% (14:32) · $1.23":

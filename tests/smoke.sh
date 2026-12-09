@@ -2383,15 +2383,24 @@ grep -q -- '--token ctx=claude · \$0.07 --' "$sl/log" || fail "statusline repor
 ok "claude status line"
 
 # The account's limits pass through a state file to usage.sh, which herdr's
-# tab bar runs. A session without limits keeps the last ones, and a window
-# past its reset drops out.
+# tab bar runs as a timer for the sidebar. A session without limits keeps the
+# last ones, and a window past its reset drops out.
 [ -x home/.claude/usage.sh ] || fail "home/.claude/usage.sh is not executable, so herdr's tab bar cannot run it"
 [ "$(yq -p toml -o json mise.toml | yq -r '.dotfiles."~/.claude/usage.sh"')" = home/.claude/usage.sh ] \
   || fail "mise.toml does not link ~/.claude/usage.sh, which herdr's tab bar runs"
-[ "$(yq -p toml -o json config/herdr/config.toml | jq -r '.ui.tab_bar_right[] | select(.type == "command") | .command')" = "~/.claude/usage.sh" ] \
-  || fail "herdr's tab bar does not run ~/.claude/usage.sh"
-us_run() { XDG_STATE_HOME=$sl/state PATH=/usr/bin:/bin home/.claude/usage.sh; }
-rm -f "$sl/state/claude-statusline/usage"
+[ "$(yq -p toml -o json config/herdr/config.toml | jq -r '.ui.tab_bar_right[] | select(.type == "command") | .command')" = "~/.claude/usage.sh --sidebar" ] \
+  || fail "herdr's tab bar does not run ~/.claude/usage.sh --sidebar"
+yq -p toml -o json config/herdr/config.toml | jq -e '.ui.sidebar.spaces.rows | any(index("$claude_usage"))' >/dev/null \
+  || fail "herdr's space rows do not render the claude_usage token usage.sh reports"
+# Stubs stand in for the keychain and the endpoint, so the test reads no real
+# token. security has no token unless US_TOKEN names one, and curl logs its
+# arguments and stdin and prints US_REPLY, or fails without it.
+mkdir -p "$sl/us"
+printf '#!/bin/sh\n[ -n "${US_TOKEN:-}" ] || exit 44\nprintf %s "{\\"claudeAiOauth\\":{\\"accessToken\\":\\"$US_TOKEN\\"}}"\n' >"$sl/us/security"
+printf '#!/bin/sh\necho "$*" >"$US_LOG.args"\ncat >"$US_LOG.stdin"\n[ -n "${US_REPLY:-}" ] || exit 22\nprintf %%s "$US_REPLY"\n' >"$sl/us/curl"
+chmod +x "$sl/us/security" "$sl/us/curl"
+us_run() { env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" PATH="$sl/us:$cc_jq_dir:/usr/bin:/bin" "$@" home/.claude/usage.sh; }
+rm -f "$sl/state/claude-statusline/usage" "$sl/state/claude-statusline/credits"
 [ -z "$(us_run)" ] || fail "usage.sh printed without a state file: $(us_run)"
 us_5h=$(($(date +%s) + 3600)) us_7d=$(($(date +%s) + 86400))
 sl_run "$sl/stubs" "" '{"rate_limits":{"five_hour":{"used_percentage":42.7,"resets_at":'"$us_5h"'},"seven_day":{"used_percentage":18,"resets_at":'"$us_7d"'}}}' >/dev/null
@@ -2407,7 +2416,44 @@ sl_run "$sl/stubs" "" '{"rate_limits":{"spend_limit":{"used_percentage":63,"rese
 [ "$(us_run)" = 'Claude $314/$500' ] || fail "usage.sh printed a spend limit as: $(us_run)"
 printf '%s\n' '$(x) 1' >"$sl/state/claude-statusline/usage"
 [ -z "$(us_run)" ] || fail "usage.sh printed a malformed state file: $(us_run)"
-ok "claude usage in herdr's tab bar"
+# The usage credits come from the endpoint, with the token on curl's stdin
+# and never in its arguments. A fresh cache skips the fetch, a failed fetch
+# keeps the cache, and an old one is marked stale.
+us_cr=$sl/state/claude-statusline/credits
+us_ok='{"extra_usage":{"is_enabled":true,"monthly_limit":380000,"used_credits":164667.0,"utilization":43.33}}'
+rm -f "$sl/us/log.args"
+[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1,646 / $3,800 (43%)' ] \
+  || fail "usage.sh printed the credits as: $(cat "$us_cr" 2>&1)"
+grep -q -- '-H @-' "$sl/us/log.args" && ! grep -q tok-123 "$sl/us/log.args" \
+  || fail "usage.sh passed the token to curl as: $(cat "$sl/us/log.args")"
+grep -qx 'Authorization: Bearer tok-123' "$sl/us/log.stdin" || fail "curl got no token on stdin: $(cat "$sl/us/log.stdin")"
+rm -f "$sl/us/log.args"
+[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1,646 / $3,800 (43%)' ] || fail "usage.sh lost a fresh cache"
+[ -e "$sl/us/log.args" ] && fail "usage.sh fetched again within a minute"
+printf '%s\n' "$(($(date +%s) - 120)) \$1 / \$2 (50%)" >"$us_cr"
+[ "$(us_run US_TOKEN=tok-123)" = 'Claude $1 / $2 (50%)' ] || fail "a failed fetch dropped the cache: $(us_run US_TOKEN=tok-123)"
+[ -e "$sl/us/log.args" ] || fail "usage.sh did not fetch with a cache two minutes old"
+printf '%s\n' "$(($(date +%s) - 1000)) \$1 / \$2 (50%)" >"$us_cr"
+[ "$(us_run)" = 'Claude $1 / $2 (50%) (stale)' ] || fail "usage.sh printed an old cache as: $(us_run)"
+rm -f "$us_cr"
+[ -z "$(us_run US_TOKEN=tok-123 US_REPLY='{"extra_usage":{"is_enabled":false}}')" ] || fail "usage.sh printed disabled credits"
+[ -z "$(us_run US_TOKEN=tok-123 US_REPLY='<html>')" ] || fail "usage.sh printed a reply that is not JSON"
+# --sidebar prints nothing and reports the text to the first workspace, or
+# clears it there when there is none.
+printf '#!/bin/sh\nif [ "$1 $2" = "workspace list" ]; then printf %%s "$US_WS"; else echo "$*" >>"$US_LOG.herdr"; fi\necho herdr-noise >&2\n' >"$sl/us/herdr"
+chmod +x "$sl/us/herdr"
+us_ws='{"result":{"workspaces":[{"number":2,"workspace_id":"w2"},{"number":1,"workspace_id":"w9"}]}}'
+printf '%s\n' "$(date +%s) \$1 / \$2 (50%)" >"$us_cr"
+rm -f "$sl/us/log.herdr"
+us_side=$(env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" US_WS="$us_ws" PATH="$sl/us:$cc_jq_dir:/usr/bin:/bin" home/.claude/usage.sh --sidebar 2>&1)
+[ -z "$us_side" ] || fail "usage.sh --sidebar printed: $us_side"
+[ "$(cat "$sl/us/log.herdr")" = 'workspace report-metadata w9 --source user:claude-usage --ttl-ms 30000 --token claude_usage=Claude $1 / $2 (50%)' ] \
+  || fail "usage.sh --sidebar reported: $(cat "$sl/us/log.herdr")"
+rm -f "$us_cr" "$sl/us/log.herdr"
+env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" US_WS="$us_ws" PATH="$sl/us:$cc_jq_dir:/usr/bin:/bin" home/.claude/usage.sh --sidebar >/dev/null 2>&1
+[ "$(cat "$sl/us/log.herdr")" = 'workspace report-metadata w9 --source user:claude-usage --ttl-ms 30000 --clear-token claude_usage' ] \
+  || fail "usage.sh --sidebar with nothing known reported: $(cat "$sl/us/log.herdr")"
+ok "claude usage in herdr's sidebar"
 
 # pi's settings. The provider and model are the pair that decides whether a
 # fresh Mac's first `pi` opens on a working model or on a login error, so both
