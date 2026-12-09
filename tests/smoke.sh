@@ -2350,9 +2350,9 @@ sl_want() { # $1: used_percentage, $2: total_input_tokens, $3: expected line, $4
 }
 # used_percentage counts against the auto-compact window, so it runs ahead of
 # tokens/size and picks the color on its own.
-sl_want 42.7 400000 'Opus · Effort: high · Context: 400k/1000k' '--token ctx=ctx 42% --clear-token ctx_warn --clear-token ctx_high'
-sl_want 50 470499 'Opus · Effort: high · \033[33mContext: 470k/1000k\033[0m' '--clear-token ctx --token ctx_warn=ctx 50% --clear-token ctx_high'
-sl_want 80 760500 'Opus · Effort: high · \033[31mContext: 761k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=ctx 80%'
+sl_want 19.9 150000 'Opus · Effort: high · Context: 150k/1000k' '--token ctx=ctx 19% --clear-token ctx_warn --clear-token ctx_high'
+sl_want 20 180499 'Opus · Effort: high · \033[33mContext: 180k/1000k\033[0m' '--clear-token ctx --token ctx_warn=ctx 20% --clear-token ctx_high'
+sl_want 35 320500 'Opus · Effort: high · \033[31mContext: 321k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=ctx 35%'
 # Null before the first API response: no context part, and all three cleared.
 sl_want null 0 'Opus · Effort: high' '--clear-token ctx --clear-token ctx_warn --clear-token ctx_high'
 # A model without effort drops that part. Outside herdr nothing is reported,

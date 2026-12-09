@@ -25,8 +25,8 @@ eval "$(jq -r '@sh "model=\(.model.display_name // "")
 
 level=ctx color=
 if [ -n "$pct" ]; then
-  if [ "$pct" -ge 80 ]; then level=ctx_high color='\033[31m'
-  elif [ "$pct" -ge 50 ]; then level=ctx_warn color='\033[33m'
+  if [ "$pct" -ge 35 ]; then level=ctx_high color='\033[31m'
+  elif [ "$pct" -ge 20 ]; then level=ctx_warn color='\033[33m'
   fi
 fi
 
