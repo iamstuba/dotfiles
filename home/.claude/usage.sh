@@ -27,30 +27,65 @@ now=$(date +%s) line=
 add() { line="${line:+$line · }$1"; }
 num() { case ${1:-x} in *[!0-9]*) return 1 ;; esac; }
 
-# herdr runs this every few seconds, so a fetch waits until the last good one
-# is a minute old.
-at= text=
+# herdr runs this every 5 seconds. A fetch waits until the last one that got
+# an answer is 5 minutes old. After a failed one it also waits out a backoff
+# in $state/fetch: 5 minutes, doubling up to an hour, or longer when the reply
+# sets Retry-After. /usage shares this token's rate limit, and retrying a 429
+# every few seconds keeps that limit in place.
+at= text= next= backoff=
 [ -r "$state/credits" ] && read -r at text <"$state/credits"
+[ -r "$state/fetch" ] && read -r next backoff <"$state/fetch"
 num "$at" || at=0
-credits=
-[ $((now - at)) -ge 60 ] && credits=$(
+num "$next" || next=0
+num "$backoff" || backoff=0
+
+# Reports from other clients say the endpoint limits an unknown User-Agent
+# harder, so this one names Claude Code.
+fetch() {
   tok=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null \
     | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
-  [ -n "$tok" ] || exit 1
-  printf 'Authorization: Bearer %s\nanthropic-beta: oauth-2025-04-20\n' "$tok" \
-    | curl -fsS -m 8 -H @- https://api.anthropic.com/api/oauth/usage 2>/dev/null \
-    | jq -er '
-        def commas: if length > 3 then (.[:-3] | commas) + "," + .[-3:] else . end;
-        def usd: . / 100 | floor | tostring | commas | "$" + .;
-        .extra_usage | select(.is_enabled == true)
-        | "\(.used_credits | usd) / \(.monthly_limit | usd) (\(.utilization | floor)%)"' 2>/dev/null
-)
-if [ -n "$credits" ]; then
-  mkdir -p "$state" 2>/dev/null \
-    && printf '%s %s\n' "$now" "$credits" >"$state/credits.$$" 2>/dev/null \
-    && mv -f "$state/credits.$$" "$state/credits" 2>/dev/null
-  add "$credits"
-elif [ -n "$text" ]; then
+  ver=$(claude --version 2>/dev/null) ver=${ver%% *}
+  code=
+  [ -n "$tok" ] && code=$(
+    printf 'Authorization: Bearer %s\nanthropic-beta: oauth-2025-04-20\nUser-Agent: claude-code/%s\n' "$tok" "${ver:-2}" \
+      | curl -sS -m 8 -H @- -D "$lock/head" -o "$lock/body" -w '%{http_code}' \
+        https://api.anthropic.com/api/oauth/usage 2>/dev/null
+  )
+  # An account without credits answers too, and gets an empty text, so it
+  # waits the full 5 minutes like the rest.
+  if [ "$code" = 200 ] && fresh=$(jq -r '
+      def commas: if length > 3 then (.[:-3] | commas) + "," + .[-3:] else . end;
+      def usd: . / 100 | floor | tostring | commas | "$" + .;
+      .extra_usage | if .is_enabled == true
+        then "\(.used_credits | usd) / \(.monthly_limit | usd) (\(.utilization | floor)%)"
+        else "" end' "$lock/body" 2>/dev/null); then
+    printf '%s %s\n' "$now" "$fresh" >"$state/credits.$$" && mv -f "$state/credits.$$" "$state/credits"
+    rm -f "$state/fetch"
+    at=$now text=$fresh
+    return
+  fi
+  retry=$(sed -n 's/^[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' "$lock/head" 2>/dev/null)
+  backoff=$((backoff ? backoff * 2 : 300))
+  [ "$backoff" -gt 3600 ] && backoff=3600
+  num "$retry" && [ "$retry" -gt "$backoff" ] && backoff=$retry
+  printf '%s %s\n' $((now + backoff)) "$backoff" >"$state/fetch"
+}
+
+# The lock keeps two runs from fetching at once. One that herdr killed
+# mid-fetch leaves it behind, so a lock older than a minute goes.
+lock=$state/fetch.lock
+if [ $((now - at)) -ge 300 ] && [ "$now" -ge "$next" ] && mkdir -p "$state" 2>/dev/null; then
+  if mkdir "$lock" 2>/dev/null; then
+    fetch
+    rm -f "$lock/head" "$lock/body"
+    rmdir "$lock"
+  elif [ $((now - $(stat -f %m "$lock" 2>/dev/null || echo "$now"))) -gt 60 ]; then
+    rm -f "$lock/head" "$lock/body"
+    rmdir "$lock" 2>/dev/null
+  fi
+fi
+
+if [ -n "$text" ]; then
   if [ $((now - at)) -gt 900 ]; then add "$text (stale)"; else add "$text"; fi
 fi
 

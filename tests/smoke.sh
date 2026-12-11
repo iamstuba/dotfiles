@@ -2439,13 +2439,31 @@ ok "claude status line"
   || fail "herdr's tab bar does not run ~/.claude/usage.sh --sidebar"
 yq -p toml -o json config/herdr/config.toml | jq -e '.ui.sidebar.spaces.rows | any(index("$claude_usage"))' >/dev/null \
   || fail "herdr's space rows do not render the claude_usage token usage.sh reports"
-# Stubs stand in for the keychain and the endpoint, so the test reads no real
-# token. security has no token unless US_TOKEN names one, and curl logs its
-# arguments and stdin and prints US_REPLY, or fails without it.
+# Stubs stand in for the keychain, claude and the endpoint, so the test
+# reads no real token. security has no token unless US_TOKEN names one. curl
+# logs its arguments and stdin, then answers 200 with US_REPLY, or without it
+# US_CODE, default 429, with US_HEAD as the headers.
 mkdir -p "$sl/us"
 printf '#!/bin/sh\n[ -n "${US_TOKEN:-}" ] || exit 44\nprintf %s "{\\"claudeAiOauth\\":{\\"accessToken\\":\\"$US_TOKEN\\"}}"\n' >"$sl/us/security"
-printf '#!/bin/sh\necho "$*" >"$US_LOG.args"\ncat >"$US_LOG.stdin"\n[ -n "${US_REPLY:-}" ] || exit 22\nprintf %%s "$US_REPLY"\n' >"$sl/us/curl"
-chmod +x "$sl/us/security" "$sl/us/curl"
+printf '#!/bin/sh\necho "2.1.345 (Claude Code)"\n' >"$sl/us/claude"
+cat >"$sl/us/curl" <<'EOF'
+#!/bin/sh
+echo "$*" >"$US_LOG.args"
+cat >"$US_LOG.stdin"
+out= head=
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2; shift ;; -D) head=$2; shift ;; esac
+  shift
+done
+if [ -n "${US_REPLY:-}" ]; then
+  printf %s "$US_REPLY" >"$out"
+  printf 200
+else
+  printf "${US_HEAD:-}" >"$head"
+  printf %s "${US_CODE:-429}"
+fi
+EOF
+chmod +x "$sl/us/security" "$sl/us/claude" "$sl/us/curl"
 us_run() { env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" PATH="$sl/us:$cc_jq_dir:/usr/bin:/bin" "$@" home/.claude/usage.sh; }
 rm -f "$sl/state/claude-statusline/usage" "$sl/state/claude-statusline/credits"
 [ -z "$(us_run)" ] || fail "usage.sh printed without a state file: $(us_run)"
@@ -2464,27 +2482,68 @@ sl_run "$sl/stubs" "" '{"rate_limits":{"spend_limit":{"used_percentage":63,"rese
 printf '%s\n' '$(x) 1' >"$sl/state/claude-statusline/usage"
 [ -z "$(us_run)" ] || fail "usage.sh printed a malformed state file: $(us_run)"
 # The usage credits come from the endpoint, with the token on curl's stdin
-# and never in its arguments. A fresh cache skips the fetch, a failed fetch
-# keeps the cache, and an old one is marked stale.
-us_cr=$sl/state/claude-statusline/credits
+# and never in its arguments. A cache under 5 minutes old skips the fetch, a
+# failed fetch keeps the cache and backs off, and an old cache is marked
+# stale.
+us_cr=$sl/state/claude-statusline/credits us_bo=$sl/state/claude-statusline/fetch
+us_lock=$sl/state/claude-statusline/fetch.lock
 us_ok='{"extra_usage":{"is_enabled":true,"monthly_limit":380000,"used_credits":164667.0,"utilization":43.33}}'
-rm -f "$sl/us/log.args"
+rm -f "$sl/us/log.args" "$us_bo"
 [ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1,646 / $3,800 (43%)' ] \
   || fail "usage.sh printed the credits as: $(cat "$us_cr" 2>&1)"
 grep -q -- '-H @-' "$sl/us/log.args" && ! grep -q tok-123 "$sl/us/log.args" \
   || fail "usage.sh passed the token to curl as: $(cat "$sl/us/log.args")"
 grep -qx 'Authorization: Bearer tok-123' "$sl/us/log.stdin" || fail "curl got no token on stdin: $(cat "$sl/us/log.stdin")"
+grep -qx 'User-Agent: claude-code/2.1.345' "$sl/us/log.stdin" || fail "curl sent no Claude Code User-Agent: $(cat "$sl/us/log.stdin")"
+[ -e "$us_bo" ] || [ -e "$us_lock" ] && fail "a good fetch left a backoff or the lock behind"
 rm -f "$sl/us/log.args"
-[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1,646 / $3,800 (43%)' ] || fail "usage.sh lost a fresh cache"
-[ -e "$sl/us/log.args" ] && fail "usage.sh fetched again within a minute"
-printf '%s\n' "$(($(date +%s) - 120)) \$1 / \$2 (50%)" >"$us_cr"
+printf '%s\n' "$(($(date +%s) - 240)) \$1 / \$2 (50%)" >"$us_cr"
+[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1 / $2 (50%)' ] || fail "usage.sh lost a fresh cache"
+[ -e "$sl/us/log.args" ] && fail "usage.sh fetched again within 5 minutes"
+# A 429 starts a 5-minute backoff, the next doubles it, and a longer
+# Retry-After wins.
+printf '%s\n' "$(($(date +%s) - 360)) \$1 / \$2 (50%)" >"$us_cr"
 [ "$(us_run US_TOKEN=tok-123)" = 'Claude $1 / $2 (50%)' ] || fail "a failed fetch dropped the cache: $(us_run US_TOKEN=tok-123)"
-[ -e "$sl/us/log.args" ] || fail "usage.sh did not fetch with a cache two minutes old"
+[ -e "$sl/us/log.args" ] || fail "usage.sh did not fetch with a cache 6 minutes old"
+read -r us_next us_wait <"$us_bo"
+[ "$us_wait" = 300 ] && [ "$us_next" -gt "$(date +%s)" ] || fail "a 429 backed off as: $(cat "$us_bo")"
+rm -f "$sl/us/log.args"
+us_run US_TOKEN=tok-123 >/dev/null
+[ -e "$sl/us/log.args" ] && fail "usage.sh fetched during its backoff"
+printf '%s\n' "$(($(date +%s) - 1)) 300" >"$us_bo"
+us_run US_TOKEN=tok-123 >/dev/null
+[ "$(cut -d' ' -f2 "$us_bo")" = 600 ] || fail "a second 429 backed off as: $(cat "$us_bo")"
+printf '%s\n' "$(($(date +%s) - 1)) 3600" >"$us_bo"
+us_run US_TOKEN=tok-123 >/dev/null
+[ "$(cut -d' ' -f2 "$us_bo")" = 3600 ] || fail "the backoff grew past an hour: $(cat "$us_bo")"
+printf '%s\n' "$(($(date +%s) - 1)) 300" >"$us_bo"
+us_run US_TOKEN=tok-123 US_HEAD='HTTP/2 429\r\nretry-after: 7200\r\n\r\n' >/dev/null
+[ "$(cut -d' ' -f2 "$us_bo")" = 7200 ] || fail "usage.sh ignored Retry-After: $(cat "$us_bo")"
+printf '%s\n' "$(($(date +%s) - 1)) 300" >"$us_bo"
+us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
+[ -e "$us_bo" ] && fail "a good fetch kept the backoff: $(cat "$us_bo")"
+# A held lock skips the fetch, and one over a minute old goes.
+printf '%s\n' "$(($(date +%s) - 360)) \$1 / \$2 (50%)" >"$us_cr"
+mkdir "$us_lock"
+rm -f "$sl/us/log.args"
+us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
+[ -e "$sl/us/log.args" ] && fail "usage.sh fetched while another run held the lock"
+[ -d "$us_lock" ] || fail "usage.sh took a fresh lock from another run"
+touch -t "$(date -r $(($(date +%s) - 120)) +%Y%m%d%H%M.%S)" "$us_lock"
+us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
+[ -d "$us_lock" ] && fail "usage.sh kept a lock 2 minutes old"
 printf '%s\n' "$(($(date +%s) - 1000)) \$1 / \$2 (50%)" >"$us_cr"
 [ "$(us_run)" = 'Claude $1 / $2 (50%) (stale)' ] || fail "usage.sh printed an old cache as: $(us_run)"
-rm -f "$us_cr"
+rm -f "$us_cr" "$us_bo"
 [ -z "$(us_run US_TOKEN=tok-123 US_REPLY='{"extra_usage":{"is_enabled":false}}')" ] || fail "usage.sh printed disabled credits"
+[ -e "$us_bo" ] && fail "disabled credits started a backoff"
+rm -f "$sl/us/log.args"
+us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
+[ -e "$sl/us/log.args" ] && fail "usage.sh fetched again within 5 minutes of disabled credits"
+rm -f "$us_cr" "$us_bo"
 [ -z "$(us_run US_TOKEN=tok-123 US_REPLY='<html>')" ] || fail "usage.sh printed a reply that is not JSON"
+[ -e "$us_bo" ] || fail "a reply that is not JSON started no backoff"
+rm -f "$us_bo"
 # --sidebar prints nothing and reports the text to the first workspace, or
 # clears it there when there is none.
 printf '#!/bin/sh\nif [ "$1 $2" = "workspace list" ]; then printf %%s "$US_WS"; else echo "$*" >>"$US_LOG.herdr"; fi\necho herdr-noise >&2\n' >"$sl/us/herdr"
