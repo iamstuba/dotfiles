@@ -3,7 +3,13 @@
 - Keep answers as short as possible.
 - Be adversarial, take nothing at face value.
 - Answer questions before editing or running commands.
-- Comments should be short and explain the "why", not the "how".
+- Comments should be short and explain the "why", not the "how". Write one
+  only where the code alone would mislead or puzzle a careful reader. No
+  ticket key for history, since blame finds it. A key for open work that
+  will change the code stays. `mr-review`'s `axes/comments.md` has the
+  details.
+- Keep a list of what, such as a function's callers, in one owning doc or
+  comment. Every other place points to it, so a new entry is a one-place edit.
 
 ## Worktrees
 
@@ -31,6 +37,17 @@
   return with EnterWorktree `path`. This standing instruction is the request
   ExitWorktree needs.
 - `.scratch/` is local-only and globally git-ignored. Never commit it.
+
+## Pages
+
+- Every page or document you write for me to read opens by itself. Run
+  `open <absolute path>` right after each write or rewrite, without waiting
+  for me to ask. That covers HTML pages such as plan, overview and findings
+  pages, and any other file written for me to view, such as a PDF or an
+  image.
+- Still give the absolute path in the reply.
+- Notes, drafts and code files aren't pages to read, so they don't open:
+  `notes.md`, `findings.md`, `mr-*-body.md` and Slack drafts.
 
 Everything below applies to everything you produce. Code and comments count as
 writing. Audit against it before sending, not after.
