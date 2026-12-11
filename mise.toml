@@ -171,7 +171,7 @@ description = "Write the local git identity, profiles and SSH key; flip remotes 
 run = "{{ config_root }}/bin/setup-git"
 
 [tasks.setup-claude]
-description = "Merge the shared deny list and status line into Claude Code's settings and install mattpocock-skills."
+description = "Merge the shared deny list, status line and skill sync setting into Claude Code's settings and install mattpocock-skills."
 run = """
   set -eu
   "{{ config_root }}/bin/merge-claude-settings" "{{ config_root }}/home/.claude/settings.shared.json"

@@ -3,6 +3,7 @@
     "type": "command",
     "command": "~/.claude/statusline.sh"
   },
+  "syncClaudeAiSkills": false,
   "permissions": {
     "deny": [
       "Read(.env)",
