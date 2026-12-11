@@ -2482,10 +2482,14 @@ sl_run "$sl/stubs" "" '{"rate_limits":{"spend_limit":{"used_percentage":63,"rese
 printf '%s\n' '$(x) 1' >"$sl/state/claude-statusline/usage"
 [ -z "$(us_run)" ] || fail "usage.sh printed a malformed state file: $(us_run)"
 # The usage credits come from the endpoint, with the token on curl's stdin
-# and never in its arguments. A cache under 5 minutes old skips the fetch, a
-# failed fetch keeps the cache and backs off, and an old cache is marked
-# stale.
+# and never in its arguments. A cache under 5 minutes old skips the fetch, so
+# does one no session has been active since, and a failed fetch keeps the
+# cache marked stale and backs off.
 us_cr=$sl/state/claude-statusline/credits us_bo=$sl/state/claude-statusline/fetch
+us_act=$sl/state/claude-statusline/active
+rm -f "$us_act"
+sl_run "$sl/stubs" "" '{"model":{"display_name":"Opus"}}' >/dev/null
+[ -e "$us_act" ] || fail "statusline.sh did not mark a session active for usage.sh"
 us_lock=$sl/state/claude-statusline/fetch.lock
 us_ok='{"extra_usage":{"is_enabled":true,"monthly_limit":380000,"used_credits":164667.0,"utilization":43.33}}'
 rm -f "$sl/us/log.args" "$us_bo"
@@ -2503,7 +2507,7 @@ printf '%s\n' "$(($(date +%s) - 240)) \$1 / \$2 (50%)" >"$us_cr"
 # A 429 starts a 5-minute backoff, the next doubles it, and a longer
 # Retry-After wins.
 printf '%s\n' "$(($(date +%s) - 360)) \$1 / \$2 (50%)" >"$us_cr"
-[ "$(us_run US_TOKEN=tok-123)" = 'Claude $1 / $2 (50%)' ] || fail "a failed fetch dropped the cache: $(us_run US_TOKEN=tok-123)"
+[ "$(us_run US_TOKEN=tok-123)" = 'Claude $1 / $2 (50%) (stale)' ] || fail "a failed fetch dropped the cache: $(us_run US_TOKEN=tok-123)"
 [ -e "$sl/us/log.args" ] || fail "usage.sh did not fetch with a cache 6 minutes old"
 read -r us_next us_wait <"$us_bo"
 [ "$us_wait" = 300 ] && [ "$us_next" -gt "$(date +%s)" ] || fail "a 429 backed off as: $(cat "$us_bo")"
@@ -2532,8 +2536,14 @@ us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
 touch -t "$(date -r $(($(date +%s) - 120)) +%Y%m%d%H%M.%S)" "$us_lock"
 us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
 [ -d "$us_lock" ] && fail "usage.sh kept a lock 2 minutes old"
+# A cache no session has been active since stays, however old, and only a
+# failed fetch marks it stale.
 printf '%s\n' "$(($(date +%s) - 1000)) \$1 / \$2 (50%)" >"$us_cr"
-[ "$(us_run)" = 'Claude $1 / $2 (50%) (stale)' ] || fail "usage.sh printed an old cache as: $(us_run)"
+touch -t "$(date -r $(($(date +%s) - 2000)) +%Y%m%d%H%M.%S)" "$us_act"
+rm -f "$sl/us/log.args" "$us_bo"
+[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1 / $2 (50%)' ] || fail "usage.sh printed an idle cache as: $(us_run)"
+[ -e "$sl/us/log.args" ] && fail "usage.sh fetched while every session was idle"
+touch "$us_act"
 rm -f "$us_cr" "$us_bo"
 [ -z "$(us_run US_TOKEN=tok-123 US_REPLY='{"extra_usage":{"is_enabled":false}}')" ] || fail "usage.sh printed disabled credits"
 [ -e "$us_bo" ] && fail "disabled credits started a backoff"

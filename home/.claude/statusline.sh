@@ -65,11 +65,16 @@ fi
 cost=
 [ "$cents" -gt 0 ] && cost=\$$((cents / 100)).$(printf %02d $((cents % 100)))
 
+# Its own folder, since Claude Code keeps its locks in .../state/claude.
+# Claude Code runs this script only when a session does something, so the
+# active file's time tells usage.sh whether any spend can have changed since
+# its last fetch.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/claude-statusline
+mkdir -p "$state" 2>/dev/null && : >"$state/active" 2>/dev/null
+
 # One temporary file per run, so two sessions writing at once never leave a
 # torn line.
 if [ "$limits" != "- - - - - - - -" ]; then
-  # Its own folder, since Claude Code keeps its locks in .../state/claude.
-  state=${XDG_STATE_HOME:-$HOME/.local/state}/claude-statusline
   mkdir -p "$state" 2>/dev/null \
     && printf '%s\n' "$limits" >"$state/usage.$$" 2>/dev/null \
     && mv -f "$state/usage.$$" "$state/usage" 2>/dev/null

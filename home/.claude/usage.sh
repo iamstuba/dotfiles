@@ -14,8 +14,8 @@
 # Code's OAuth token from the keychain. The endpoint is undocumented. Its
 # extra_usage object holds used_credits and monthly_limit in cents, and
 # utilization in percent. The token goes to curl on stdin, so no process list
-# shows it. A failed fetch prints the last good one, marked stale once it is
-# older than 15 minutes.
+# shows it. A failed fetch prints the last good one, marked stale until a
+# fetch succeeds.
 #
 # The rate limits come from statusline.sh's state file, for an account whose
 # status line gets them. Each window drops out at its resets_at, because no
@@ -28,7 +28,10 @@ add() { line="${line:+$line · }$1"; }
 num() { case ${1:-x} in *[!0-9]*) return 1 ;; esac; }
 
 # herdr runs this every 5 seconds. A fetch waits until the last one that got
-# an answer is 5 minutes old. After a failed one it also waits out a backoff
+# an answer is 5 minutes old, and until a session has done something since:
+# statusline.sh touches $state/active on each run, and idle sessions spend
+# nothing. Spend outside this Mac's sessions, such as on claude.ai, shows at
+# the next fetch. After a failed fetch it also waits out a backoff
 # in $state/fetch: 5 minutes, doubling up to an hour, or longer when the reply
 # sets Retry-After. /usage shares this token's rate limit, and retrying a 429
 # every few seconds keeps that limit in place.
@@ -38,6 +41,8 @@ at= text= next= backoff=
 num "$at" || at=0
 num "$next" || next=0
 num "$backoff" || backoff=0
+active=$(stat -f %m "$state/active" 2>/dev/null)
+num "$active" || active=0
 
 # Reports from other clients say the endpoint limits an unknown User-Agent
 # harder, so this one names Claude Code.
@@ -74,7 +79,8 @@ fetch() {
 # The lock keeps two runs from fetching at once. One that herdr killed
 # mid-fetch leaves it behind, so a lock older than a minute goes.
 lock=$state/fetch.lock
-if [ $((now - at)) -ge 300 ] && [ "$now" -ge "$next" ] && mkdir -p "$state" 2>/dev/null; then
+if [ $((now - at)) -ge 300 ] && { [ "$at" = 0 ] || [ "$active" -ge "$at" ]; } \
+  && [ "$now" -ge "$next" ] && mkdir -p "$state" 2>/dev/null; then
   if mkdir "$lock" 2>/dev/null; then
     fetch
     rm -f "$lock/head" "$lock/body"
@@ -86,7 +92,7 @@ if [ $((now - at)) -ge 300 ] && [ "$now" -ge "$next" ] && mkdir -p "$state" 2>/d
 fi
 
 if [ -n "$text" ]; then
-  if [ $((now - at)) -gt 900 ]; then add "$text (stale)"; else add "$text"; fi
+  if [ -e "$state/fetch" ]; then add "$text (stale)"; else add "$text"; fi
 fi
 
 five= five_at= week= week_at= spend= spend_at= used= limit=

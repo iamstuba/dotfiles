@@ -105,7 +105,7 @@ _Avoid_: CLAUDE.md, rules file, system prompt
 _Avoid_: settings template, base settings, tracked settings
 
 **Status line**:
-`home/.claude/statusline.sh`, which Claude Code runs after each message. It prints the model, the effort level and the tokens in context against the window. Inside herdr it reports the context percentage as a pane token that herdr's agent sidebar shows beside each Claude session. While idle compaction applies, both show the clock time it runs at. The sidebar also shows the session's estimated cost. The account's rate limits go to a state file instead. `home/.claude/usage.sh` reports them once, under herdr's first space in the sidebar, with the account's monthly usage credits, which it fetches from the endpoint `/usage` calls.
+`home/.claude/statusline.sh`, which Claude Code runs after each message. It prints the model, the effort level and the tokens in context against the window. Inside herdr it reports the context percentage as a pane token that herdr's agent sidebar shows beside each Claude session. While idle compaction applies, both show the clock time it runs at. The sidebar also shows the session's estimated cost. The account's rate limits go to a state file instead. `home/.claude/usage.sh` reports them once, under herdr's first space in the sidebar, with the account's monthly usage credits, which it fetches from the endpoint `/usage` calls, only after a session has been active since the last fetch.
 _Avoid_: status bar, bottom bar, footer
 
 **Agent multiplexer**:
