@@ -77,6 +77,11 @@ personal Mac pi's extensions), `update:apps` (every Homebrew package), `update:p
 instructions, with their diff). Run `mise upgrade --dry-run`
 and `bin/brew-packages upgrade --dry-run` first on a new Mac.
 
+A failed task doesn't stop the ones after it. `update:all` runs them all, then
+exits non-zero and names each task that failed. A failed `update:dotfiles` is
+the exception and stops it at once, because `update:plugins` and
+`update:unslop` write tracked files and must not write onto a stale checkout.
+
 A tool set to `latest` stays on the version it first installed. Bootstrap and
 `mise install` keep that version, even one a repo's pin installed, and only
 `update:tools` moves it.

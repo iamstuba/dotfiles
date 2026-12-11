@@ -109,17 +109,23 @@ run = """
 """
 
 [tasks."update:all"]
-description = "Everything, in order."
-# A run array is serial; depends may run in parallel. dotfiles first, because
-# update:plugins and update:unslop write tracked files. update:unslop goes
-# last, so a failed fetch stops nothing else.
-run = [
-  { task = "update:dotfiles" },
-  { task = "update:tools" },
-  { task = "update:apps" },
-  { task = "update:plugins" },
-  { task = "update:unslop" },
-]
+description = "Everything, in order, past any failure but update:dotfiles."
+# A loop, not a run array or depends. A run array stops at the first failed
+# task, and depends may run in parallel. One failed upgrade, such as a cask
+# that wants sudo, must not cost the tasks after it their run.
+# update:dotfiles is the exception: update:plugins and update:unslop write
+# tracked files, so they must not write onto a stale checkout.
+run = """
+  mise run update:dotfiles || { echo "update:all: update:dotfiles failed; ran nothing else" >&2; exit 1; }
+  failed=""
+  for task in update:tools update:apps update:plugins update:unslop; do
+    mise run "$task" || failed="$failed $task"
+  done
+  if [ -n "$failed" ]; then
+    echo "update:all: failed:$failed" >&2
+    exit 1
+  fi
+"""
 
 [tasks."setup-agents:herdr"]
 description = "Check herdr's config, then install its Claude Code integration and the Plannotator plugin."

@@ -635,6 +635,46 @@ $upd_open"
 upd_quiet "with a failed reopen"
 ok "update:apps quits and reopens LibreWolf"
 
+# update:all runs every task past a failure, except a failed update:dotfiles,
+# which stops it at once. A mise stub logs each run and fails the tasks named
+# in ALL_FAIL, so nothing here updates anything.
+all=$tmp_home/update-all
+mkdir -p "$all/stubs"
+cat >"$all/stubs/mise" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$ALL_LOG"
+for t in $ALL_FAIL; do [ "run $t" = "$*" ] && exit 1; done
+exit 0
+EOF
+chmod +x "$all/stubs/mise"
+all_run=$(yq -r '.tasks."update:all".run' config/mise/config.toml) || fail "update:all has no run text"
+update_all() { # $1: the tasks whose run fails
+  : >"$all/log"
+  (cd "$all" && PATH=$all/stubs:/usr/bin:/bin ALL_LOG=$all/log ALL_FAIL=$1 \
+    /bin/sh -o errexit -c "$all_run" 2>"$all/err")
+}
+all_every='run update:dotfiles
+run update:tools
+run update:apps
+run update:plugins
+run update:unslop'
+all_check() { # $1: the run, $2: the log it must have written, $3: its stderr
+  [ "$(cat "$all/log")" = "$2" ] || fail "update:all $1 ran:
+$(cat "$all/log")"
+  [ "$(cat "$all/err")" = "$3" ] || fail "update:all $1 printed: $(cat "$all/err")"
+}
+
+update_all "" || fail "update:all with no failure exited nonzero"
+all_check "with no failure" "$all_every" ""
+update_all "update:apps" && fail "update:all hid a failed update:apps"
+all_check "with a failed update:apps" "$all_every" "update:all: failed: update:apps"
+update_all "update:tools update:unslop" && fail "update:all hid two failed tasks"
+all_check "with two failed tasks" "$all_every" "update:all: failed: update:tools update:unslop"
+update_all "update:dotfiles" && fail "update:all hid a failed update:dotfiles"
+all_check "with a failed update:dotfiles" "run update:dotfiles" \
+  "update:all: update:dotfiles failed; ran nothing else"
+ok "update:all runs past a failure but stops on update:dotfiles"
+
 # keychain-ca export runs for real against this Mac's keychains in a temp
 # HOME. It reads public certificates and no secret. A personal Mac has no
 # admin-trusted CA and a work Mac has some, so each branch asserts what that
