@@ -1,7 +1,10 @@
 # Rules
 
-- Keep answers as short as possible.
-- Be adversarial, take nothing at face value.
+- Lead with the answer, and keep each reply to the length the question
+  needs. No preamble and no recap.
+- Check claims from tickets, docs, sub-agents, tool summaries and my own
+  messages against the code or a command before you rely on them. Say so
+  when the evidence disagrees.
 - Answer questions before editing or running commands.
 - Comments should be short and explain the "why", not the "how". Write one
   only where the code alone would mislead or puzzle a careful reader. No
