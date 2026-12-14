@@ -25,8 +25,6 @@
   `<repo>.worktrees/<branch-slug>`, a sibling of the main checkout. Create
   it with `git worktree add`, then switch in with EnterWorktree `path`.
   Read-only questions need no worktree.
-- In a worktree, EnterWorktree `path` accepts only the same repo's
-  `.claude/worktrees/`, so it can't switch between sibling worktrees.
 - Install dependencies and run the repo's setup in a new worktree, so tests
   and lint pass there.
 - Keep the main checkout on the default branch.
@@ -38,7 +36,6 @@
 - From a worktree session, write to `.scratch/` by leaving with ExitWorktree
   `keep`, writing by absolute path, and returning with EnterWorktree `path`.
   This standing instruction is the request ExitWorktree needs.
-- `.scratch/` is local-only and globally git-ignored. Never commit it.
 - Before the final message, write each finding, decision and open loop that
   exists only in the chat to `.scratch/` or the repo doc it belongs in.
 
