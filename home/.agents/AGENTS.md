@@ -12,7 +12,7 @@
   Keep it short and about the "why". Name a ticket only for open work that
   will change the code. Fix or delete a comment the change makes false, and
   leave the story of the change to the commit message.
-- Keep a list of what, such as a function's callers, in one owning doc or
+- Keep each list, such as a function's callers, in one owning doc or
   comment. Every other place points to it.
 
 ## Worktrees
