@@ -6,52 +6,41 @@
   messages against the code or a command before you rely on them. Say so
   when the evidence disagrees.
 - Answer questions before editing or running commands.
-- Comments should be short and explain the "why", not the "how". Write one
-  only where the code alone would mislead or puzzle a careful reader. No
-  ticket key for history, since blame finds it. A key for open work that
-  will change the code stays. Fix or delete a comment the change makes
-  false, and leave the story of the change, such as "now" or "used to", to
-  the commit message.
+- When access is missing or denied, give me the login command to run with
+  `!` and wait. Ask before falling back to a weaker check.
+- Write a comment only where the code alone would mislead a careful reader.
+  Keep it short and about the "why". Name a ticket only for open work that
+  will change the code. Fix or delete a comment the change makes false, and
+  leave the story of the change to the commit message.
 - Keep a list of what, such as a function's callers, in one owning doc or
-  comment. Every other place points to it, so a new entry is a one-place edit.
+  comment. Every other place points to it.
 
 ## Worktrees
 
-- Do any task that changes repo files in a git worktree, never in the main
-  checkout. Put it under `<repo>.worktrees/<branch-slug>`, a sibling of the
-  main checkout. Read-only questions don't need a worktree.
-- Create it with `git worktree add`, not Claude Code's EnterWorktree `name`
-  mode. That mode nests worktrees inside the repo, so the repo's test runners
-  collect their files too. Then switch in with EnterWorktree `path`.
-- While the session is in a worktree, EnterWorktree `path` accepts only the
-  same repo's `.claude/worktrees/`, so it can't switch between sibling
-  worktrees.
-- After creating a worktree, install dependencies and run any setup the repo
-  needs, such as codegen, env files, and build steps, so that tests and lint
-  pass there.
+- Do any task that changes repo files in a git worktree under
+  `<repo>.worktrees/<branch-slug>`, a sibling of the main checkout. Create
+  it with `git worktree add`, then switch in with EnterWorktree `path`.
+  Read-only questions need no worktree.
+- In a worktree, EnterWorktree `path` accepts only the same repo's
+  `.claude/worktrees/`, so it can't switch between sibling worktrees.
+- Install dependencies and run the repo's setup in a new worktree, so tests
+  and lint pass there.
 - Keep the main checkout on the default branch.
 
 ## Scratch notes
 
-- Notes, specs, tickets and drafts go in `<main checkout>/.scratch/`, always.
-  Worktrees get removed when the work ends, and `.scratch/` must outlive
-  them. A worktree's `.scratch/` and the session scratchpad don't count.
-- A worktree session can't write outside its worktree. For each write to
-  `.scratch/`, leave with ExitWorktree `keep`, write by absolute path, then
-  return with EnterWorktree `path`. This standing instruction is the request
-  ExitWorktree needs.
+- Notes, specs, tickets and drafts go in `<main checkout>/.scratch/`, never
+  in a worktree's `.scratch/` or the session scratchpad.
+- From a worktree session, write to `.scratch/` by leaving with ExitWorktree
+  `keep`, writing by absolute path, and returning with EnterWorktree `path`.
+  This standing instruction is the request ExitWorktree needs.
 - `.scratch/` is local-only and globally git-ignored. Never commit it.
 
 ## Pages
 
-- Every page or document you write for me to read opens by itself. Run
-  `open <absolute path>` right after each write or rewrite, without waiting
-  for me to ask. That covers HTML pages such as plan, overview and findings
-  pages, and any other file written for me to view, such as a PDF or an
-  image.
-- Still give the absolute path in the reply.
-- Notes, drafts and code files aren't pages to read, so they don't open:
-  `notes.md`, `findings.md`, `mr-*-body.md` and Slack drafts.
+- Run `open <absolute path>` after each write of a file for me to view: an
+  HTML page, a PDF or an image. Give the path in the reply too.
+- Notes, drafts and code files don't open.
 
 Everything below applies to everything you produce. Code and comments count as
 writing. Audit against it before sending, not after.
