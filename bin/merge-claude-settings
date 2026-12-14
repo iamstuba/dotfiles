@@ -1,8 +1,9 @@
 #!/bin/sh
-# Merges a fragment's permissions.deny and permissions.ask, its statusLine
-# and its syncClaudeAiSkills into ~/.claude/settings.json. setup-claude passes the shared
-# fragment and setup-claude:work the work one, so the two tasks run one merge
-# and cannot drift.
+# Merges a fragment's permissions.deny and permissions.ask, its statusLine,
+# its syncClaudeAiSkills and its autoMemoryEnabled into
+# ~/.claude/settings.json. setup-claude passes the shared fragment and
+# setup-claude:work the work one, so the two tasks run one merge and cannot
+# drift.
 #
 # Every Mac keeps its own ~/.claude/settings.json, because Claude Code and
 # herdr write into it. The lists and the status line are the parts a Mac
@@ -11,8 +12,10 @@
 # so a Mac never gains an empty one. A fragment's statusLine replaces the
 # Mac's whole, because the repo tracks the script it runs. A fragment's
 # syncClaudeAiSkills replaces the Mac's too, so no Mac loads the skills its
-# claude.ai account has on. It rewrites the file only on a change, so a running Claude
-# Code sees no needless write, and in place, so the mode survives.
+# claude.ai account has on, and so does its autoMemoryEnabled, so no Mac
+# saves memories on its own. It rewrites the file only on a change, so a
+# running Claude Code sees no needless write, and in place, so the mode
+# survives.
 set -eu
 
 die() { echo "merge-claude-settings: $*" >&2; exit 1; }
@@ -42,6 +45,7 @@ jq --slurpfile frag "$fragment" '
       else . end)
   | if $frag[0] | has("statusLine") then .statusLine = $frag[0].statusLine else . end
   | if $frag[0] | has("syncClaudeAiSkills") then .syncClaudeAiSkills = $frag[0].syncClaudeAiSkills else . end
+  | if $frag[0] | has("autoMemoryEnabled") then .autoMemoryEnabled = $frag[0].autoMemoryEnabled else . end
 ' "$settings" >"$merged"
 if ! jq -e --slurpfile old "$settings" '. == $old[0]' "$merged" >/dev/null; then
   cat "$merged" >"$settings"

@@ -16,6 +16,8 @@
   leave the story of the change to the commit message.
 - Keep each list, such as a function's callers, in one owning doc or
   comment. Every other place points to it.
+- When something seems worth keeping across sessions, propose where it
+  goes, such as AGENTS.md, a rule, a skill or a doc, and wait for my pick.
 
 ## Worktrees
 

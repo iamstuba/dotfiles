@@ -4,6 +4,7 @@
     "command": "~/.claude/statusline.sh"
   },
   "syncClaudeAiSkills": false,
+  "autoMemoryEnabled": false,
   "permissions": {
     "deny": [
       "Read(.env)",
