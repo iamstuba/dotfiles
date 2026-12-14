@@ -198,7 +198,8 @@
       "mcp__claude_ai_Slack__slack_complete_file_upload",
       "mcp__claude_ai_Slack__slack_create_conversation",
       "mcp__claude_ai_Slack__slack_add_reaction",
-      "mcp__claude_ai_Slack__slack_search_emojis"
+      "mcp__claude_ai_Slack__slack_search_emojis",
+      "mcp__claude_ai_Notion__notion-get-context"
     ],
     "ask": [
       "Bash(kubectl *apply *)",
