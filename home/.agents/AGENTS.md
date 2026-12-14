@@ -5,6 +5,8 @@
 - Check claims from tickets, docs, sub-agents, tool summaries and my own
   messages against the code or a command before you rely on them. Say so
   when the evidence disagrees.
+- Report only the findings, cuts and plan steps the evidence supports. Few
+  or none is a valid result.
 - Answer questions before editing or running commands.
 - When access is missing or denied, give me the login command to run with
   `!` and wait. Ask before falling back to a weaker check.
