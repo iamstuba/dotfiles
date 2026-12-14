@@ -1987,12 +1987,11 @@ AGENTS
 ok "shared instruction file"
 
 # Claude Code's settings are no longer tracked: each Mac keeps its own, and
-# setup-claude merges the shared deny list, status line, skill sync setting
-# and auto memory setting in. The fragment's
+# setup-claude merges the shared deny list and settings in. The fragment's
 # list is asserted whole rather than counted, since a count of thirteen passes
-# a file where `~/.ssh/**` became `~/.ssh.bak/**`. Nothing else may sit in the
-# fragment, because the task merges only those three and would drop the rest
-# silently.
+# a file where `~/.ssh/**` became `~/.ssh.bak/**`. Nothing but deny may sit
+# under permissions, because the task merges only the lists there and would
+# drop the rest silently.
 probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
   "statusLine.type": "command",
   "statusLine.command": "~/.claude/statusline.sh",
@@ -2014,8 +2013,8 @@ probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
     "Edit(~/.pi/agent/auth.json)"
   ]
 }'
-[ "$(yq -p json -o json -I0 'del(.permissions.deny, .statusLine.type, .statusLine.command, .syncClaudeAiSkills, .autoMemoryEnabled) | [.. | select(tag != "!!map")] | length' home/.claude/settings.shared.json)" = 0 ] \
-  || fail "home/.claude/settings.shared.json holds more than permissions.deny, the statusLine command, syncClaudeAiSkills and autoMemoryEnabled, which is all setup-claude merges"
+[ "$(jq -c '.permissions | keys' home/.claude/settings.shared.json)" = '["deny"]' ] \
+  || fail "home/.claude/settings.shared.json holds more than deny under permissions, which is all setup-claude merges there"
 
 # The work Mac's lists, asserted whole for the reason the shared list is.
 # setup-claude:work merges only these two lists, so anything else in the file
@@ -2366,38 +2365,31 @@ setup_claude() { # $1: what the stub already has
     /bin/sh -c "$cc_run" 2>"$cc/err" || fail "setup-claude exited nonzero: $(cat "$cc/err")"
 }
 cc_deny=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.shared.json)
-cc_status=$(yq -p json -o json -I0 '.statusLine' home/.claude/settings.shared.json)
-cc_sync=$(yq -p json -o json -I0 '.syncClaudeAiSkills' home/.claude/settings.shared.json)
-cc_mem=$(yq -p json -o json -I0 '.autoMemoryEnabled' home/.claude/settings.shared.json)
+cc_rest=$(jq -c 'del(.permissions)' home/.claude/settings.shared.json)
 
-# A fresh Mac gets the shared list, status line, skill sync setting and auto
-# memory setting and nothing else. The
+# A fresh Mac gets the shared list and settings and nothing else. The
 # comparison is of the whole file, so a merge that wrote an empty ask array
 # fails here.
 rm -rf "$cc/home"
 setup_claude ""
-[ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$cc_deny},\"statusLine\":$cc_status,\"syncClaudeAiSkills\":$cc_sync,\"autoMemoryEnabled\":$cc_mem}" ] \
+[ "$(jq -c . "$cc/home/.claude/settings.json")" = "$(jq -c -n --argjson deny "$cc_deny" --argjson rest "$cc_rest" '{permissions: {deny: $deny}} + $rest')" ] \
   || fail "setup-claude on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
 [ "$(cat "$cc/log")" = "claude plugin marketplace add anthropics/claude-plugins-official
 claude plugin install mattpocock-skills@claude-plugins-official --scope user" ] \
   || fail "setup-claude on a fresh Mac ran: $(cat "$cc/log")"
 
 # A Mac's own keys, its own deny entry and its order survive, and a shared
-# entry it already has is not added twice. Its own status line is replaced
-# whole, padding included, because the repo tracks the script. Its own skill
-# sync and auto memory settings are replaced too.
-printf '%s\n' '{"model": "opus", "syncClaudeAiSkills": true, "autoMemoryEnabled": true, "statusLine": {"type": "command", "command": "mine", "padding": 2}, "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Read(.env)"]}}' \
+# entry it already has is not added twice. Every shared key replaces the
+# Mac's whole, such as the status line with its padding, because the repo
+# owns those settings.
+printf '%s\n' '{"theme": "light", "model": "sonnet", "syncClaudeAiSkills": true, "autoMemoryEnabled": true, "statusLine": {"type": "command", "command": "mine", "padding": 2}, "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Read(.env)"]}}' \
   >"$cc/home/.claude/settings.json"
 setup_claude "market plugin"
-cc_got=$(yq -p json -o json -I0 '[.model, .permissions.defaultMode, .permissions.deny[0], .permissions.deny[1], (.permissions.deny | length)]' "$cc/home/.claude/settings.json")
-[ "$cc_got" = "[\"opus\",\"auto\",\"Read(mine)\",\"Read(.env)\",14]" ] \
+cc_got=$(yq -p json -o json -I0 '[.theme, .permissions.defaultMode, .permissions.deny[0], .permissions.deny[1], (.permissions.deny | length)]' "$cc/home/.claude/settings.json")
+[ "$cc_got" = "[\"light\",\"auto\",\"Read(mine)\",\"Read(.env)\",14]" ] \
   || fail "setup-claude lost or reordered a Mac's own settings: $cc_got"
-[ "$(yq -p json -o json -I0 '.statusLine' "$cc/home/.claude/settings.json")" = "$cc_status" ] \
-  || fail "setup-claude left a Mac's own status line: $(yq -p json -o json -I0 '.statusLine' "$cc/home/.claude/settings.json")"
-[ "$(yq -p json -o json -I0 '.syncClaudeAiSkills' "$cc/home/.claude/settings.json")" = "$cc_sync" ] \
-  || fail "setup-claude left a Mac's own skill sync setting: $(yq -p json -o json -I0 '.syncClaudeAiSkills' "$cc/home/.claude/settings.json")"
-[ "$(yq -p json -o json -I0 '.autoMemoryEnabled' "$cc/home/.claude/settings.json")" = "$cc_mem" ] \
-  || fail "setup-claude left a Mac's own auto memory setting: $(yq -p json -o json -I0 '.autoMemoryEnabled' "$cc/home/.claude/settings.json")"
+cc_kept=$(jq -c --argjson rest "$cc_rest" '. as $s | [$rest | to_entries[] | select(.value != $s[.key]) | .key]' "$cc/home/.claude/settings.json")
+[ "$cc_kept" = "[]" ] || fail "setup-claude left a Mac's own value for: $cc_kept"
 [ -s "$cc/log" ] && fail "setup-claude reinstalled what was present: $(cat "$cc/log")"
 
 # A second run changes nothing, so the file is not rewritten under Claude Code.
@@ -2428,7 +2420,7 @@ setup_claude_work
 rm -rf "$cc/home"
 setup_claude "market plugin"
 setup_claude_work
-ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s '{permissions: {deny: add, ask: '"$ccw_ask"'}, statusLine: '"$cc_status"', syncClaudeAiSkills: '"$cc_sync"', autoMemoryEnabled: '"$cc_mem"'}')
+ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s --argjson rest "$cc_rest" '{permissions: {deny: add, ask: '"$ccw_ask"'}} + $rest')
 [ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "$ccw_want" ] \
   || fail "setup-claude:work after setup-claude wrote: $(cat "$cc/home/.claude/settings.json")"
 
