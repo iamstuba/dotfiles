@@ -11,6 +11,11 @@ this repo ignores it. This overrides the global rule that `.scratch/` is never
 committed: commit and push issue and spec changes there with `git -C .scratch`.
 Never force-add them here.
 
+### Branches
+
+Work on `main` in this checkout, then commit and push. This overrides the
+global rule that a change to repo files goes in a worktree.
+
 ### Triage labels
 
 Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
