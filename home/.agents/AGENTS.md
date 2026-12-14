@@ -9,8 +9,9 @@
 - Comments should be short and explain the "why", not the "how". Write one
   only where the code alone would mislead or puzzle a careful reader. No
   ticket key for history, since blame finds it. A key for open work that
-  will change the code stays. `mr-review`'s `axes/comments.md` has the
-  details.
+  will change the code stays. Fix or delete a comment the change makes
+  false, and leave the story of the change, such as "now" or "used to", to
+  the commit message.
 - Keep a list of what, such as a function's callers, in one owning doc or
   comment. Every other place points to it, so a new entry is a one-place edit.
 
