@@ -82,6 +82,7 @@
       "Bash(kubectl *port-forward *)",
       "Bash(kubectl *drain *)",
       "Bash(kubectl *cp *)",
+      "Bash(kubectl *debug *)",
 
       "Bash(vault *)",
 

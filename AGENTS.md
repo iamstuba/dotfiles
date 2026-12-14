@@ -7,8 +7,9 @@
 Issues live as local markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.
 
 `.scratch/` is its own git repo, a clone of the private `dotfiles-scratch`, and
-this repo ignores it. Commit and push issue and spec changes there with
-`git -C .scratch`. Never force-add them here.
+this repo ignores it. This overrides the global rule that `.scratch/` is never
+committed: commit and push issue and spec changes there with `git -C .scratch`.
+Never force-add them here.
 
 ### Triage labels
 
@@ -19,6 +20,11 @@ Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, 
 Nothing tracked here names a ticket: not a commit message, not a code comment,
 not command output. Name the decision, not its number. Naming the tracker as a
 mechanism, the way the sections here do, is fine.
+
+No tracked file and no `.scratch/` note holds an email address, a username
+or a work group or project name. Write `<work email>`, `<personal email>` or
+`<user>`, and grep each change for them before committing. Pasted output in
+the chat needs no redaction.
 
 Nothing tracked says how the work Mac is run either. Name the apps it uses,
 such as Chrome. A tracked file may name a tool that manages the Mac, such as

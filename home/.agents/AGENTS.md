@@ -35,6 +35,8 @@
   `keep`, writing by absolute path, and returning with EnterWorktree `path`.
   This standing instruction is the request ExitWorktree needs.
 - `.scratch/` is local-only and globally git-ignored. Never commit it.
+- Before the final message, write each finding, decision and open loop that
+  exists only in the chat to `.scratch/` or the repo doc it belongs in.
 
 ## Pages
 
