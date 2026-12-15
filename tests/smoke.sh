@@ -637,20 +637,25 @@ ok "update:apps quits and reopens LibreWolf"
 
 # update:all runs every task past a failure, except a failed update:dotfiles,
 # which stops it at once. A mise stub logs each run and fails the tasks named
-# in ALL_FAIL, so nothing here updates anything.
+# in ALL_FAIL, so nothing here updates anything. It lists the tasks in
+# ALL_POST as the global tasks.
 all=$tmp_home/update-all
 mkdir -p "$all/stubs"
 cat >"$all/stubs/mise" <<'EOF'
 #!/bin/sh
+if [ "$*" = "tasks ls --global --name-only" ]; then
+  printf '%s\n' update:all $ALL_POST
+  exit 0
+fi
 echo "$*" >>"$ALL_LOG"
 for t in $ALL_FAIL; do [ "run $t" = "$*" ] && exit 1; done
 exit 0
 EOF
 chmod +x "$all/stubs/mise"
 all_run=$(yq -r '.tasks."update:all".run' config/mise/config.toml) || fail "update:all has no run text"
-update_all() { # $1: the tasks whose run fails
+update_all() { # $1: the tasks whose run fails, $2: the post-update tasks
   : >"$all/log"
-  (cd "$all" && PATH=$all/stubs:/usr/bin:/bin ALL_LOG=$all/log ALL_FAIL=$1 \
+  (cd "$all" && PATH=$all/stubs:/usr/bin:/bin ALL_LOG=$all/log ALL_FAIL=$1 ALL_POST=${2:-} \
     /bin/sh -o errexit -c "$all_run" 2>"$all/err")
 }
 all_every='run update:dotfiles
@@ -673,6 +678,11 @@ all_check "with two failed tasks" "$all_every" "update:all: failed: update:tools
 update_all "update:dotfiles" && fail "update:all hid a failed update:dotfiles"
 all_check "with a failed update:dotfiles" "run update:dotfiles" \
   "update:all: update:dotfiles failed; ran nothing else"
+update_all "post-update:a" "post-update:a post-update:b" \
+  && fail "update:all hid a failed post-update task"
+all_check "with post-update tasks" "$all_every
+run post-update:a
+run post-update:b" "update:all: failed: post-update:a"
 ok "update:all runs past a failure but stops on update:dotfiles"
 
 # keychain-ca export runs for real against this Mac's keychains in a temp

@@ -115,10 +115,13 @@ description = "Everything, in order, past any failure but update:dotfiles."
 # that wants sudo, must not cost the tasks after it their run.
 # update:dotfiles is the exception: update:plugins and update:unslop write
 # tracked files, so they must not write onto a stale checkout.
+# A post-update:* task, which another repo can add in ~/.config/mise/conf.d,
+# runs last and counts as a failure like the rest.
 run = """
   mise run update:dotfiles || { echo "update:all: update:dotfiles failed; ran nothing else" >&2; exit 1; }
   failed=""
-  for task in update:tools update:apps update:plugins update:unslop; do
+  post=$(mise tasks ls --global --name-only | grep '^post-update:' || true)
+  for task in update:tools update:apps update:plugins update:unslop $post; do
     mise run "$task" || failed="$failed $task"
   done
   if [ -n "$failed" ]; then

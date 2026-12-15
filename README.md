@@ -74,7 +74,8 @@ mise run update:all
 Runs, in order: `update:dotfiles` (fast-forward this repo when on main), `update:tools`
 (mise and every tool mise installs, a list of outdated herdr integrations, and on a
 personal Mac pi's extensions), `update:apps` (every Homebrew package), `update:plugins` (Neovim), `update:unslop` (the unslop rules in the shared agent
-instructions, with their diff). Run `mise upgrade --dry-run`
+instructions, with their diff), then every global `post-update:*` task, such as
+one another repo adds in `~/.config/mise/conf.d`. Run `mise upgrade --dry-run`
 and `bin/brew-packages upgrade --dry-run` first on a new Mac.
 
 A failed task doesn't stop the ones after it. `update:all` runs them all, then
