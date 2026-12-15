@@ -25,6 +25,9 @@
   `<repo>.worktrees/<branch-slug>`, a sibling of the main checkout. Create
   it with `git worktree add`, then switch in with EnterWorktree `path`.
   Read-only questions need no worktree.
+- When the main checkout has a `CLAUDE.local.md`, symlink it into a new
+  worktree by absolute path before EnterWorktree, so the worktree session
+  loads it too.
 - Install dependencies and run the repo's setup in a new worktree, so tests
   and lint pass there.
 - Keep the main checkout on the default branch.
