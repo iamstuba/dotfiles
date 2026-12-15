@@ -2330,7 +2330,9 @@ cc_both=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.share
   || fail "claude work settings: the overlap check could not read both fragments"
 [ "$cc_both" = "[]" ] || fail "claude work settings: in both fragments: $cc_both"
 # Claude Code reads a rule ending in :* as a literal prefix, so any other * in
-# it stops being a wildcard and the rule never matches.
+# it stops being a wildcard and the rule never matches. A :* anywhere else
+# draws a warning but matches as a literal : and a wildcard, so the :branch
+# push ask keeps its :** despite the warning.
 cc_prefix=$(jq -c -s '[.[].permissions | (.deny // [])[], (.ask // [])[] | select(endswith(":*)"))]' \
     home/.claude/settings.shared.json home/.claude/settings.work.json) \
   || fail "claude work settings: the prefix-syntax check could not read both fragments"
