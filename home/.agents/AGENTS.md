@@ -5,6 +5,9 @@
 - Check claims from tickets, docs, sub-agents, tool summaries and my own
   messages against the code or a command before you rely on them. Say so
   when the evidence disagrees.
+- Before asking me to pick between options, check each consequence you
+  list against the code or a command. Mark any you couldn't check as
+  unchecked.
 - Report only the findings, cuts and plan steps the evidence supports. Few
   or none is a valid result.
 - Answer questions before editing or running commands.
