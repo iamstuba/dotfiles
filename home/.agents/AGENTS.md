@@ -34,6 +34,8 @@
 - Install dependencies and run the repo's setup in a new worktree, so tests
   and lint pass there.
 - Keep the main checkout on the default branch.
+- "Latest main" means fetch and pull the default branch in the main
+  checkout, then rebase onto it.
 
 ## Scratch notes
 
