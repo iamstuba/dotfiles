@@ -18,7 +18,8 @@
   will change the code. Fix or delete a comment the change makes false, and
   leave the story of the change to the commit message.
 - Keep each list, such as a function's callers, in one owning doc or
-  comment. Every other place points to it.
+  comment. Every other place points to it. Before pointing, read the owner
+  and check it holds each thing the pointer names.
 - When something seems worth keeping across sessions, propose where it
   goes, such as AGENTS.md, a rule, a skill or a doc, and wait for my pick.
 
