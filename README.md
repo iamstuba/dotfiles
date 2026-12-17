@@ -98,10 +98,14 @@ after `colima delete` and a fresh `colima start`.
 On a personal Mac, LibreWolf quits during `update:apps` and reopens after it.
 The first run asks to let the terminal control LibreWolf; allow it.
 
+`update:apps` also restarts AeroSpace when the running AeroSpace's version
+differs from the installed one's. The first restart may ask to let the terminal
+control AeroSpace; allow it.
+
 What no task can do:
 
 - Karabiner-Elements, Ghostty and Vorssaint update through their own updaters. `update:apps` skips them because it doesn't pass `--greedy`.
-- AeroSpace is replaced while running and may lose its Accessibility grant. Re-grant and relaunch after an update.
+- AeroSpace may lose its Accessibility grant when an update replaces it. Re-grant it. After an update from outside `update:apps`, quit and reopen AeroSpace or run `update:apps`.
 
 ## Rerunning
 

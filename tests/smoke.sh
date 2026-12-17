@@ -559,8 +559,9 @@ grep -q 'brew-packages install failed' "$hook/err" || fail "pre-packages hook pr
 ok "pre-packages hook warns when brew fails"
 
 # update:apps quits LibreWolf before brew replaces its bundle, and reopens it
-# after. The task text runs the way mise runs it, against stubs that log, so
-# nothing on this Mac quits, opens or upgrades.
+# after. It restarts an AeroSpace server whose version differs from its
+# client's. The task text runs the way mise runs it, against stubs that log,
+# so nothing on this Mac quits, opens or upgrades.
 upd=$tmp_home/update-apps
 mkdir -p "$upd/stubs" "$upd/dotfiles/bin"
 : >"$upd/dotfiles/bin/brew-packages"
@@ -569,21 +570,34 @@ for name in osascript open sh mise; do
   printf '#!/bin/sh\necho "%s $*" >>"$UPD_LOG"\n[ "$UPD_FAIL" != %s ]\n' "$name" "$name" >"$upd/stubs/$name"
 done
 printf '#!/bin/sh\n' >"$upd/stubs/sleep"
-# The pgrep stub finds LibreWolf running on its first UPD_RUNNING_CHECKS calls.
-# It logs any other arguments, so a guard that lost -x or named another
-# process fails the log comparison.
+# The pgrep stub finds LibreWolf running on its first UPD_RUNNING_CHECKS calls,
+# and AeroSpace on its first UPD_AS_RUNNING_CHECKS. It logs any other
+# arguments, so a guard that lost -x or named another process fails the log
+# comparison.
 cat >"$upd/stubs/pgrep" <<'EOF'
 #!/bin/sh
-[ "$*" = "-xq librewolf" ] || echo "pgrep $*" >>"$UPD_LOG"
-n=$(($(cat "$UPD_COUNT" 2>/dev/null || echo 0) + 1))
-echo "$n" >"$UPD_COUNT"
-[ "$n" -le "$UPD_RUNNING_CHECKS" ]
+case "$*" in
+  "-xq librewolf") count=$UPD_COUNT limit=$UPD_RUNNING_CHECKS ;;
+  "-xq AeroSpace") count=$UPD_COUNT.as limit=${UPD_AS_RUNNING_CHECKS:-0} ;;
+  *) echo "pgrep $*" >>"$UPD_LOG"; exit 1 ;;
+esac
+n=$(($(cat "$count" 2>/dev/null || echo 0) + 1))
+echo "$n" >"$count"
+[ "$n" -le "$limit" ]
+EOF
+# The aerospace stub prints the versions in UPD_AS_CLIENT and UPD_AS_SERVER,
+# the way AeroSpace 0.22 does, and logs any call but --version.
+cat >"$upd/stubs/aerospace" <<'EOF'
+#!/bin/sh
+[ "$*" = --version ] || { echo "aerospace $*" >>"$UPD_LOG"; exit 1; }
+echo "aerospace CLI client version: $UPD_AS_CLIENT"
+echo "AeroSpace.app server version: $UPD_AS_SERVER"
 EOF
 chmod +x "$upd"/stubs/*
 upd_run=$(yq -r '.tasks."update:apps".run' config/mise/config.toml) || fail "update:apps has no run text"
 update_apps() { # $1: how many pgrep calls find LibreWolf running, $2: the stub that fails
   : >"$upd/log"
-  rm -f "$upd/count"
+  rm -f "$upd/count" "$upd/count.as"
   # The task runs from $upd, which holds no mise.toml, like ~. The repo root
   # would hide a task that never leaves the caller's directory.
   (cd "$upd" && PATH=$upd/stubs:/usr/bin:/bin DOTFILES=$upd/dotfiles UPD_LOG=$upd/log UPD_COUNT=$upd/count \
@@ -634,6 +648,42 @@ $upd_upgrade
 $upd_open"
 upd_quiet "with a failed reopen"
 ok "update:apps quits and reopens LibreWolf"
+
+upd_as_quit='osascript -e with timeout of 30 seconds -e tell application id "bobko.aerospace" to quit -e end timeout'
+upd_as_open='open -b bobko.aerospace'
+update_aerospace() { # $1: how many pgrep calls find AeroSpace running, $2: the server version, $3: the stub that fails
+  UPD_AS_RUNNING_CHECKS=$1 UPD_AS_CLIENT=0.22.2-Beta UPD_AS_SERVER=$2 update_apps 0 "${3:-}"
+}
+update_aerospace 1 0.22.2-Beta || fail "update:apps with a current AeroSpace exited nonzero"
+upd_log_is "with a current AeroSpace" "$upd_upgrade"
+upd_quiet "with a current AeroSpace"
+
+update_aerospace 2 0.22.1-Beta || fail "update:apps with a stale AeroSpace exited nonzero"
+upd_log_is "with a stale AeroSpace" "$upd_upgrade
+$upd_as_quit
+$upd_as_open"
+upd_quiet "with a stale AeroSpace"
+
+# A server that isn't running prints no server version.
+update_aerospace 1 "" || fail "update:apps with no AeroSpace server exited nonzero"
+upd_log_is "with no AeroSpace server" "$upd_upgrade"
+
+update_aerospace 2 0.22.1-Beta sh && fail "update:apps hid a failed upgrade that left AeroSpace stale"
+upd_log_is "with a failed upgrade and a stale AeroSpace" "$upd_upgrade
+$upd_as_quit
+$upd_as_open"
+
+update_aerospace 999 0.22.1-Beta && fail "update:apps hid an AeroSpace that never quit"
+upd_log_is "with an AeroSpace that never quits" "$upd_upgrade
+$upd_as_quit"
+grep -qxF 'update:apps: AeroSpace did not quit; close it and rerun' "$upd/err" \
+  || fail "update:apps with an AeroSpace that never quits printed: $(cat "$upd/err")"
+
+update_aerospace 2 0.22.1-Beta open && fail "update:apps hid a failed AeroSpace reopen"
+upd_log_is "with a failed AeroSpace reopen" "$upd_upgrade
+$upd_as_quit
+$upd_as_open"
+ok "update:apps restarts a stale AeroSpace"
 
 # update:all runs every task past a failure, except a failed update:dotfiles,
 # which stops it at once. A mise stub logs each run and fails the tasks named

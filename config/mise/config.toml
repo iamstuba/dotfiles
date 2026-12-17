@@ -51,34 +51,54 @@ run = """
 [tasks."update:apps"]
 description = "Upgrade every Homebrew package."
 run = """
-  # brew replaces LibreWolf's bundle even while it runs, so quit it first. A
-  # clean quit, not pkill, writes the session its start page restores. Only a
-  # running LibreWolf gets this far, so a Mac without LibreWolf never calls
-  # osascript, which fails there.
+  # A clean quit, not pkill, lets the app save its state. A denied Automation
+  # prompt fails osascript, so the wait times out. The AppleScript timeout
+  # keeps a quit dialog from holding osascript for two minutes.
+  quit_app() { # $1: bundle id, $2: process name, $3: the name to print
+    quit="tell application id \\"$1\\" to quit"
+    osascript -e 'with timeout of 30 seconds' -e "$quit" -e 'end timeout' || true
+    waited=0
+    while pgrep -xq "$2"; do
+      if [ "$waited" -ge 30 ]; then
+        echo "update:apps: $3 did not quit; close it and rerun" >&2
+        return 1
+      fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+  }
+  # brew replaces LibreWolf's bundle even while it runs, so quit it first, and
+  # its start page restores the session. Only a running LibreWolf gets this
+  # far, so a Mac without LibreWolf never calls osascript, which fails there.
   if pgrep -xq librewolf; then
     lw=net.librewolf.librewolf
     # LibreWolf reopens even after a failed upgrade. A failed reopen must not
     # fail an upgrade that worked, or update:all stops before update:plugins.
     trap 'open -b "$lw" || true' EXIT
-    # A denied Automation prompt fails this, so the wait below times out. The
-    # AppleScript timeout keeps a quit dialog from holding osascript for two
-    # minutes.
-    quit="tell application id \\"$lw\\" to quit"
-    osascript -e 'with timeout of 30 seconds' -e "$quit" -e 'end timeout' || true
-    waited=0
-    while pgrep -xq librewolf; do
-      if [ "$waited" -ge 30 ]; then
-        echo "update:apps: LibreWolf did not quit; close it and rerun" >&2
-        exit 1
-      fi
-      sleep 1
-      waited=$((waited + 1))
-    done
+    quit_app "$lw" librewolf LibreWolf || exit 1
   fi
   # update:dotfiles resolves the repo the same way. This is the global file, so
   # {{ config_root }} here would be ~, not the repo.
   repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
-  sh "$repo/bin/brew-packages" upgrade
+  failed=0
+  sh "$repo/bin/brew-packages" upgrade || failed=1
+  # brew replaces AeroSpace's bundle too, and the old server keeps running. One
+  # left running after an upgrade never saw a Chrome window opened later. The
+  # check compares versions, not this run's upgrade, so it also restarts a
+  # server that an earlier upgrade left running.
+  if pgrep -xq AeroSpace; then
+    v=$(aerospace --version 2>&1 || true)
+    client=$(printf '%s\n' "$v" | sed -n 's/^aerospace CLI client version: //p')
+    server=$(printf '%s\n' "$v" | sed -n 's/^AeroSpace.app server version: //p')
+    if [ -n "$client" ] && [ -n "$server" ] && [ "$client" != "$server" ]; then
+      if quit_app bobko.aerospace AeroSpace AeroSpace; then
+        open -b bobko.aerospace || failed=1
+      else
+        failed=1
+      fi
+    fi
+  fi
+  exit "$failed"
 """
 
 [tasks."update:plugins"]
