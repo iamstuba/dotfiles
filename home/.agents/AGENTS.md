@@ -45,9 +45,12 @@
 - From a worktree session, write to `.scratch/` by leaving with ExitWorktree
   `keep`, writing by absolute path, and returning with EnterWorktree `path`.
   This standing instruction is the request ExitWorktree needs.
-- From a worktree session, read `.scratch/` with Read by absolute path,
-  never `cd` into it. The shell keeps that directory, and the worktree guard
-  then refuses every later Bash command, a `cd` back included.
+- From a worktree session, keep the shell in the worktree. Read `.scratch/`
+  with Read by absolute path. Run a command on another directory with
+  `git -C <dir>`, a build tool's project flag such as `./gradlew -p <dir>`,
+  an absolute path, or a `( cd <dir> && … )` subshell. A bare `cd` sticks,
+  and the worktree guard then refuses every later Bash command, a `cd` back
+  included.
 - A task that spans repos keeps its notes in one repo's `.scratch/`. Each
   other repo it touches gets `.scratch/<branch-slug>.md`, holding only the
   absolute path to those notes.
