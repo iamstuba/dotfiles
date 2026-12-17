@@ -1296,6 +1296,31 @@ for refusal in 'taken:has already been taken' 'fail:401 Unauthorized'; do
 done
 ok "setup-git, a refused GitLab upload"
 
+# The commit-msg hook in config/git/config, through a real commit in a repo
+# whose own hooksPath is husky's, so both hooks must run.
+cm=$(mktemp -d)
+mkdir -p "$cm/home/.config" "$cm/repo/.husky"
+ln -s "$root/config/git" "$cm/home/.config/git"
+printf '[include]\n\tpath = %s\n[user]\n\tname = t\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n' \
+  "$root/config/git/config" >"$cm/gitconfig"
+printf '#!/bin/sh\necho husky >>"%s"\n' "$cm/husky-log" >"$cm/repo/.husky/commit-msg"
+chmod +x "$cm/repo/.husky/commit-msg"
+cm_git() { HOME="$cm/home" GIT_CONFIG_GLOBAL="$cm/gitconfig" git -C "$cm/repo" "$@"; }
+cm_git init -q
+cm_git config core.hooksPath .husky
+cm_git commit -q --allow-empty -m 'subject
+no blank line' 2>"$cm/err" && fail "commit-msg let a second line that isn't blank through"
+grep -qF 'leave line 2 blank' "$cm/err" || fail "commit-msg refused without its reason: $(cat "$cm/err")"
+cm_git commit -q --allow-empty -m 'subject
+
+body' || fail "commit-msg refused a blank second line"
+cm_git commit -q --allow-empty -m 'one line' || fail "commit-msg refused a one-line message"
+printf 'subject\n# ------------------------ >8 ------------------------\ndiff --git a/x b/x\n' >"$cm/verbose"
+sh "$root/config/git/check-commit-msg" "$cm/verbose" || fail "commit-msg read the commit.verbose diff as the message"
+[ "$(grep -c husky "$cm/husky-log")" = 3 ] || fail "the repo's own commit-msg hook did not run beside it"
+rm -rf "$cm"
+ok "commit-msg hook"
+
 # The installer through to its last step, against the stub mise. A personal
 # Mac with only Homebrew's brew installs gh through it, never calls glab and
 # gets no GitLab key.

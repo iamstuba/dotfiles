@@ -72,6 +72,12 @@
 [help]
 	autocorrect = prompt        # a typo asks before running something else
 
+# A hook from config runs beside each repo's own hooks. A global core.hooksPath
+# would lose to the local one husky sets. Git appends the message file to command.
+[hook "commit-subject"]
+    event = commit-msg
+    command = ~/.config/git/check-commit-msg
+
 [init]
 	defaultBranch = main
 

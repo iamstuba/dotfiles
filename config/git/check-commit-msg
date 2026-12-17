@@ -1,0 +1,12 @@
+#!/bin/sh
+# The commit-msg hook that [hook "commit-subject"] in config runs in every
+# repo, beside the repo's own hooks. Git folds a second line that isn't blank
+# into the subject, and a pushed commit on a protected branch can't be reworded.
+set -eu
+
+# commit.verbose puts the diff below a scissors line, and the diff isn't the message.
+msg=$(sed '/^. -\{24\} >8 -\{24\}$/,$d' "$1" | git stripspace --strip-comments)
+second=$(printf '%s\n' "$msg" | sed -n 2p)
+[ -z "$second" ] && exit 0
+printf 'commit-msg: leave line 2 blank, so the subject is line 1 alone. Line 2 is:\n  %s\n' "$second" >&2
+exit 1
