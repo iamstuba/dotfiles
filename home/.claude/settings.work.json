@@ -52,7 +52,9 @@
       "Read(~/.testkube/**)",
       "Edit(~/.testkube/**)",
 
-      "Bash(glab *token*)",
+      "Bash(glab auth *token*)",
+      "Bash(glab auth status *-t*)",
+      "Bash(glab config *token*)",
       "Read(~/.config/glab-cli/config.yml)",
       "Edit(~/.config/glab-cli/config.yml)",
 

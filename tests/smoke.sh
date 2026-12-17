@@ -2126,7 +2126,9 @@ probe_yaml "claude work settings" home/.claude/settings.work.json '{
     "Bash(*kubeauth*)",
     "Read(~/.testkube/**)",
     "Edit(~/.testkube/**)",
-    "Bash(glab *token*)",
+    "Bash(glab auth *token*)",
+    "Bash(glab auth status *-t*)",
+    "Bash(glab config *token*)",
     "Read(~/.config/glab-cli/config.yml)",
     "Edit(~/.config/glab-cli/config.yml)",
     "Read(~/.*/cache/auth/**)",
@@ -2489,22 +2491,22 @@ ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s --argjson rest "$
 
 # A Mac's own keys and entries keep their place, and a work entry it already
 # has is neither moved nor added twice.
-printf '%s\n' '{"model": "opus", "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Bash(glab *token*)"], "ask": ["Bash(mine *)"]}}' \
+printf '%s\n' '{"model": "opus", "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Bash(glab auth *token*)"], "ask": ["Bash(mine *)"]}}' \
   >"$cc/home/.claude/settings.json"
 chmod 600 "$cc/home/.claude/settings.json"
 ccw_inode=$(stat -f %i "$cc/home/.claude/settings.json")
 setup_claude_work
 ccw_got=$(yq -p json -o json -I0 '[.model, .permissions.defaultMode, .permissions.deny[0:2], .permissions.ask[0]]' "$cc/home/.claude/settings.json")
-[ "$ccw_got" = '["opus","auto",["Read(mine)","Bash(glab *token*)"],"Bash(mine *)"]' ] \
+[ "$ccw_got" = '["opus","auto",["Read(mine)","Bash(glab auth *token*)"],"Bash(mine *)"]' ] \
   || fail "setup-claude:work lost or reordered a Mac's own settings: $ccw_got"
 ccw_lists=$(jq -c --argjson deny "$ccw_deny" --argjson ask "$ccw_ask" '[
     (.permissions.deny | length == (unique | length)), (.permissions.ask | length == (unique | length)),
     ($deny - .permissions.deny == []), ($ask - .permissions.ask == []),
     (.permissions.deny | length), (.permissions.ask | length)
   ]' "$cc/home/.claude/settings.json")
-# The Mac's one own entry plus 191 work denies, and its one own entry plus
+# The Mac's one own entry plus 193 work denies, and its one own entry plus
 # 103 work asks.
-[ "$ccw_lists" = "[true,true,true,true,192,104]" ] \
+[ "$ccw_lists" = "[true,true,true,true,194,104]" ] \
   || fail "setup-claude:work left duplicates or missing entries (unique deny, unique ask, all deny, all ask, counts): $ccw_lists"
 # A run that changes the file keeps its mode and inode. mktemp makes 600
 # files, so the mode alone would pass a merge that moved its temp file over.
