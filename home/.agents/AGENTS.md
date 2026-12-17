@@ -45,6 +45,9 @@
 - From a worktree session, write to `.scratch/` by leaving with ExitWorktree
   `keep`, writing by absolute path, and returning with EnterWorktree `path`.
   This standing instruction is the request ExitWorktree needs.
+- A task that spans repos keeps its notes in one repo's `.scratch/`. Each
+  other repo it touches gets `.scratch/<branch-slug>.md`, holding only the
+  absolute path to those notes.
 - Before the final message, write each finding, decision and open loop that
   exists only in the chat to `.scratch/` or the repo doc it belongs in.
 
