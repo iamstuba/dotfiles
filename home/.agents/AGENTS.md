@@ -69,7 +69,7 @@ writing. Audit against it before sending, not after.
 
 <!-- unslop:start -->
 <!-- Rules by Lauren Tan, github.com/cursor/plugins (pstack/skills/unslop), MIT.
-     Rewritten by mise run refresh-unslop; edit upstream, not here. -->
+     Rewritten by mise run refresh-unslop. Change a rule in "Rule overrides" below the block. -->
 
 
 Edit text to remove AI patterns. Scan for the patterns below, then rewrite. Preserve meaning and match the intended tone.
@@ -105,3 +105,10 @@ Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 32. No metaphor, aphorism, personified code, or figurative verb where a literal phrase exists.
 33. Write whole sentences with their articles and verbs. Spell out arrows and abbreviations.
 <!-- unslop:end -->
+
+## Rule overrides
+
+Each line replaces the upstream rule with its number.
+
+- Rule 24: Hedge each claim as far as its evidence warrants, with one hedge per claim, such as "I think", "probably" or "may". State a claim flatly only when it's checked.
+- Rule 33: Write whole sentences with their articles and verbs. Spell out arrows, a system's own abbreviations, and any abbreviation the reader may not know. Leave widely known engineering abbreviations, such as MR, ECR or DLQ, as they are.

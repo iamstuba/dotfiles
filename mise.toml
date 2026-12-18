@@ -212,7 +212,7 @@ run = """
   {
     awk '{ print } /<!-- unslop:start -->/ { exit }' "$file"
     echo "<!-- Rules by Lauren Tan, github.com/cursor/plugins (pstack/skills/unslop), MIT."
-    echo "     Rewritten by mise run refresh-unslop; edit upstream, not here. -->"
+    echo "     Rewritten by mise run refresh-unslop. Change a rule in \\"Rule overrides\\" below the block. -->"
     cat "$body"
     awk 'f { print } /<!-- unslop:end -->/ { f = 1; print }' "$file"
   } > "$file.new"
