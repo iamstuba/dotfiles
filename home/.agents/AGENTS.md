@@ -7,7 +7,8 @@
   when the evidence disagrees.
 - Before asking me to pick between options, check each consequence you
   list against the code or a command. Mark any you couldn't check as
-  unchecked.
+  unchecked. Recommend an option only after checking the consequence the
+  recommendation rests on.
 - Report only the findings, cuts and plan steps the evidence supports. Few
   or none is a valid result.
 - Answer questions before editing or running commands.
