@@ -51,7 +51,7 @@
   `git -C <dir>`, a build tool's project flag such as `./gradlew -p <dir>`,
   an absolute path, or a `( cd <dir> && … )` subshell. A bare `cd` sticks,
   and the worktree guard then refuses every later Bash command, a `cd` back
-  included.
+  included. Recover with ExitWorktree `keep`, then EnterWorktree `path`.
 - A task that spans repos keeps its notes in one repo's `.scratch/`. Each
   other repo it touches gets `.scratch/<branch-slug>.md`, holding only the
   absolute path to those notes.
