@@ -1,0 +1,48 @@
+#!/bin/sh
+# Prints each mcp__ deny in a settings fragment that matches no tool Claude
+# Code loads, so a renamed connector tool shows up instead of leaving a deny
+# that blocks nothing. setup-claude:work runs it after the merge.
+#
+# The tool list comes from the init event of a one-turn `claude -p` run, which
+# costs one short model call and needs network and a signed-in Claude Code.
+# The run loads no user settings, because a tool the Mac already denies would
+# be missing from the list and its deny would look dead. A server that sends
+# no tools at all, such as one waiting for sign-in, is reported and its denies
+# are skipped.
+#
+# Exits 1 when a deny matches nothing and 2 when the probe fails.
+set -eu
+
+die() { echo "check-claude-denies: $*" >&2; exit 2; }
+[ $# -eq 1 ] || die "usage: check-claude-denies <fragment>"
+fragment=$1
+[ -f "$fragment" ] || die "$fragment is missing"
+command -v claude >/dev/null 2>&1 || die "claude is not on PATH"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# An empty directory, so no project settings load either.
+(cd "$work" && claude -p "reply ok" --setting-sources project \
+  --output-format stream-json --verbose --max-turns 1 >"$work/out" 2>"$work/err") \
+  || die "claude -p failed: $(tail -n 3 "$work/err")"
+grep '^{' "$work/out" | jq -c 'select(.type == "system" and .subtype == "init") | .tools' \
+  >"$work/tools" || true
+[ -s "$work/tools" ] || die "claude -p printed no init event"
+
+jq -r --slurpfile tools "$work/tools" '
+  $tools[0] as $have
+  | [.permissions.deny[]? | select(startswith("mcp__"))]
+  | map({deny: ., server: (split("__")[1]),
+         re: ("^" + (gsub("\\*"; ".*")) + "$")})
+  | (map(.server) | unique) as $servers
+  | ($servers[] as $s
+     | select(any($have[]; startswith("mcp__" + $s + "__")) | not)
+     | "skipped: server \($s) sent no tools"),
+    (.[] as $d
+     | select(any($have[]; startswith("mcp__" + $d.server + "__")))
+     | select(any($have[]; test($d.re)) | not)
+     | "dead: \($d.deny)")
+' "$fragment" >"$work/report"
+
+cat "$work/report"
+! grep -q '^dead: ' "$work/report"

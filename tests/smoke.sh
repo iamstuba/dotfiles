@@ -2241,56 +2241,64 @@ probe_yaml "claude work settings" home/.claude/settings.work.json '{
     "mcp__claude_ai_Grafana_Cloud__list_teams",
     "mcp__claude_ai_Grafana_Cloud__list_user_roles",
     "mcp__claude_ai_Grafana_Cloud__list_users_by_org",
-    "mcp__claude_ai_Linear__list_agent_skills",
-    "mcp__claude_ai_Linear__get_agent_skill",
-    "mcp__claude_ai_Linear__list_home_resources",
-    "mcp__claude_ai_Linear__save_home_pin",
-    "mcp__claude_ai_Linear__save_home_section",
-    "mcp__claude_ai_Linear__delete_home_resource",
-    "mcp__claude_ai_Linear__create_issue_label",
-    "mcp__claude_ai_Linear__create_initiative_label",
-    "mcp__claude_ai_Linear__save_issue_label",
-    "mcp__claude_ai_Linear__save_project_label",
-    "mcp__claude_ai_Linear__save_initiative_label",
-    "mcp__claude_ai_Linear__retire_issue_label",
-    "mcp__claude_ai_Linear__retire_project_label",
-    "mcp__claude_ai_Linear__retire_initiative_label",
-    "mcp__claude_ai_Linear__restore_issue_label",
-    "mcp__claude_ai_Linear__restore_project_label",
-    "mcp__claude_ai_Linear__restore_initiative_label",
-    "mcp__claude_ai_Linear__list_initiative_labels",
-    "mcp__claude_ai_Linear__list_review_criteria",
-    "mcp__claude_ai_Linear__save_review_criterion",
-    "mcp__claude_ai_Linear__delete_review_criterion",
-    "mcp__claude_ai_Linear__list_customers",
-    "mcp__claude_ai_Linear__list_customer_needs",
-    "mcp__claude_ai_Linear__save_customer",
-    "mcp__claude_ai_Linear__save_customer_need",
-    "mcp__claude_ai_Linear__delete_customer",
-    "mcp__claude_ai_Linear__delete_customer_need",
-    "mcp__claude_ai_Linear__share_issue",
-    "mcp__claude_ai_Linear__unshare_issue",
-    "mcp__claude_ai_Linear__share_document",
-    "mcp__claude_ai_Linear__unshare_document",
-    "mcp__claude_ai_Linear__create_attachment",
-    "mcp__claude_ai_Linear__merge_diff",
-    "mcp__claude_ai_Linear__update_diff",
-    "mcp__claude_ai_Linear__submit_diff_review",
-    "mcp__claude_ai_Linear__save_diff_comment",
-    "mcp__claude_ai_Linear__delete_diff_comment",
-    "mcp__claude_ai_Linear__resolve_diff_thread",
-    "mcp__claude_ai_Linear__request_linear_review",
-    "mcp__claude_ai_Linear__update_diff_finding",
-    "mcp__claude_ai_Linear__save_release",
-    "mcp__claude_ai_Linear__save_release_note",
-    "mcp__claude_ai_Linear__list_diffs",
-    "mcp__claude_ai_Linear__get_diff",
-    "mcp__claude_ai_Linear__get_diff_threads",
-    "mcp__claude_ai_Linear__list_releases",
-    "mcp__claude_ai_Linear__get_release",
-    "mcp__claude_ai_Linear__list_release_pipelines",
-    "mcp__claude_ai_Linear__list_release_notes",
-    "mcp__claude_ai_Linear__get_release_note",
+    "mcp__claude_ai_Linear__ListReviewCriteria",
+    "mcp__claude_ai_Linear__SaveReviewCriterion",
+    "mcp__claude_ai_Linear__DeleteReviewCriterion",
+    "mcp__claude_ai_Linear__ListCustomers",
+    "mcp__claude_ai_Linear__DeleteCustomer",
+    "mcp__claude_ai_Linear__ShareDocument",
+    "mcp__claude_ai_Linear__ListReleases",
+    "mcp__claude_ai_Linear__ListReleasePipelines",
+    "mcp__claude_ai_Linear__ListReleaseNotes",
+    "mcp__claude_ai_Linear__ListUserSkills",
+    "mcp__claude_ai_Linear__CreateUserSkill",
+    "mcp__claude_ai_Linear__UpdateUserSkill",
+    "mcp__claude_ai_Linear__DeleteUserSkill",
+    "mcp__claude_ai_Linear__ListEligibleTeamsForSkillSharing",
+    "mcp__claude_ai_Linear__ListWorkspaceResources",
+    "mcp__claude_ai_Linear__CreateWorkspaceResource",
+    "mcp__claude_ai_Linear__UpdateWorkspaceResource",
+    "mcp__claude_ai_Linear__DeleteWorkspaceResource",
+    "mcp__claude_ai_Linear__ListTeamResources",
+    "mcp__claude_ai_Linear__CreateTeamResource",
+    "mcp__claude_ai_Linear__UpdateTeamResource",
+    "mcp__claude_ai_Linear__DeleteTeamResource",
+    "mcp__claude_ai_Linear__PinDocument",
+    "mcp__claude_ai_Linear__ListCustomerRequests",
+    "mcp__claude_ai_Linear__CreateCustomer",
+    "mcp__claude_ai_Linear__UpdateCustomer",
+    "mcp__claude_ai_Linear__CreateCustomerRequest",
+    "mcp__claude_ai_Linear__UpdateCustomerRequest",
+    "mcp__claude_ai_Linear__DeleteCustomerRequest",
+    "mcp__claude_ai_Linear__AggregateCustomerRequests",
+    "mcp__claude_ai_Linear__SuggestCustomerProperties",
+    "mcp__claude_ai_Linear__SuggestCustomerRequestProperties",
+    "mcp__claude_ai_Linear__CreateAttachmentFromUpload",
+    "mcp__claude_ai_Linear__DeleteAttachment",
+    "mcp__claude_ai_Linear__RerunPullRequestReview",
+    "mcp__claude_ai_Linear__UpdatePullRequestReviewFinding",
+    "mcp__claude_ai_Linear__GetRiskAssessment",
+    "mcp__claude_ai_Linear__UpdateRiskAssessment",
+    "mcp__claude_ai_Linear__CreateRelease",
+    "mcp__claude_ai_Linear__UpdateRelease",
+    "mcp__claude_ai_Linear__CreateReleaseNote",
+    "mcp__claude_ai_Linear__UpdateReleaseNote",
+    "mcp__claude_ai_Linear__GenerateReleaseNoteContent",
+    "mcp__claude_ai_Linear__SuggestReleaseProperties",
+    "mcp__claude_ai_Linear__CreateAutomation",
+    "mcp__claude_ai_Linear__EditAutomation",
+    "mcp__claude_ai_Linear__UpdateAutomation",
+    "mcp__claude_ai_Linear__DeleteAutomation",
+    "mcp__claude_ai_Linear__ListAutomations",
+    "mcp__claude_ai_Linear__RunAutomation",
+    "mcp__claude_ai_Linear__ListAutomationRepositories",
+    "mcp__claude_ai_Linear__AddTeamMember",
+    "mcp__claude_ai_Linear__BulkAddTeamMember",
+    "mcp__claude_ai_Linear__RemoveTeamMember",
+    "mcp__claude_ai_Linear__UpdateTeamMemberRole",
+    "mcp__claude_ai_Linear__CreateTeam",
+    "mcp__claude_ai_Linear__UpdateTeam",
+    "mcp__claude_ai_Linear__CreateProjectSlackChannel",
     "mcp__claude_ai_Slack__slack_read_list",
     "mcp__claude_ai_Slack__slack_read_list_comments",
     "mcp__claude_ai_Slack__slack_create_list",
@@ -2495,12 +2503,16 @@ setup_claude "market plugin"
 ok "setup-claude"
 
 # setup-claude:work, run the way setup-claude is above but with no claude on
-# PATH, since the task calls nothing but the merge.
+# PATH, so the deny check fails at once and makes no model call. The task must
+# still pass and only warn. jq gets a directory of its own, because brew's
+# bin directory holds a real claude.
 ccw_run=$(yq -p toml -o json mise.work.toml | yq -r '.tasks."setup-claude:work".run // ""' | sed "s|{{ config_root }}|$root|g") \
   || fail "setup-claude:work's run text could not be read from mise.work.toml"
 [ -n "$ccw_run" ] || fail "setup-claude:work has no run text in mise.work.toml"
+mkdir -p "$cc/jq-only"
+ln -sf "$cc_jq" "$cc/jq-only/jq"
 setup_claude_work() {
-  HOME=$cc/home PATH=$cc_jq_dir:/usr/bin:/bin \
+  HOME=$cc/home PATH=$cc/jq-only:/usr/bin:/bin \
     /bin/sh -c "$ccw_run" 2>"$cc/err" || fail "setup-claude:work exited nonzero: $(cat "$cc/err")"
 }
 ccw_deny=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.work.json)
@@ -2510,6 +2522,8 @@ rm -rf "$cc/home"
 setup_claude_work
 [ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$ccw_deny,\"ask\":$ccw_ask}}" ] \
   || fail "setup-claude:work on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
+grep -q 'claude is not on PATH' "$cc/err" && grep -q 'warning: check-claude-denies failed' "$cc/err" \
+  || fail "setup-claude:work did not warn that the deny check could not run: $(cat "$cc/err")"
 
 # After setup-claude, as bootstrap runs them: the work entries follow the shared ones.
 rm -rf "$cc/home"
@@ -2534,9 +2548,9 @@ ccw_lists=$(jq -c --argjson deny "$ccw_deny" --argjson ask "$ccw_ask" '[
     ($deny - .permissions.deny == []), ($ask - .permissions.ask == []),
     (.permissions.deny | length), (.permissions.ask | length)
   ]' "$cc/home/.claude/settings.json")
-# The Mac's one own entry plus 193 work denies, and its one own entry plus
+# The Mac's one own entry plus 201 work denies, and its one own entry plus
 # 103 work asks.
-[ "$ccw_lists" = "[true,true,true,true,194,104]" ] \
+[ "$ccw_lists" = "[true,true,true,true,202,104]" ] \
   || fail "setup-claude:work left duplicates or missing entries (unique deny, unique ask, all deny, all ask, counts): $ccw_lists"
 # A run that changes the file keeps its mode and inode. mktemp makes 600
 # files, so the mode alone would pass a merge that moved its temp file over.
