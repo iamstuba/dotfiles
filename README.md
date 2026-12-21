@@ -57,6 +57,11 @@ Containers, on the work Mac only
 
 - Run `colima start` before you need Docker and `colima stop` after. Nothing starts the VM at login, and a running VM holds up to 8 GiB of RAM.
 
+Cursor CLI, on the work Mac only
+
+- Run `cursor-agent login` from a terminal and pick the team in the browser. Then run `mise run setup-cursor`, which checks the privacy mode the sign-in recorded.
+- Rerun `mise run setup-agents` from a terminal, not from an agent session.
+
 Slack
 
 - Preferences > Appearance > Custom theme, paste `#1a1b26,#16161e,#bb9af7,#283457`.
@@ -95,6 +100,12 @@ On the work Mac, `update:all` also runs `post-update:claude-denies`, which
 fails when a connector deny in `home/.claude/settings.work.json` matches no
 tool Claude Code loads, such as after a connector renames its tools. It makes
 one short model call and fails too when Claude Code is offline or signed out.
+
+On the work Mac, `update:all` also runs `post-update:cursor`. It prints a line
+when `cursor-agent --version` differs from the version the last passing model
+check recorded, or when no passing run is recorded, and that line never fails
+the task. It then runs `bin/check-cursor`, which fails when a self-update
+shadows the Homebrew cask or the privacy mode is not 1 or 2.
 
 The Colima VM needs `colima restart` when `ca:refresh` prints it as the next
 step. A change to the tracked Colima template reaches an existing VM only
@@ -138,7 +149,7 @@ file does not exist, and `mise run check` warns when it finds one.
 - `config/mise/config.toml`: tools, settings, update tasks. Symlinked to `~/.config/mise/`.
 - `config/mise/config.work.toml`: loaded when `MISE_ENV` includes `work`. It holds java and rust, the work env and settings, the JDK CA postinstall and `ca:refresh`. glab, the container tools, kubectl, k6 and protoc are in `Brewfile.work`. Its vault lines are commented out until the HashiCorp update hold lifts.
 - `config/mise/config.personal.toml`: pi and its tasks, loaded when `MISE_ENV` includes `personal`. herdr runs on both Macs, so its setup task is in `config/mise/config.toml`.
-- `mise.work.toml`: the work-only links such as the Colima template, the task that merges the work Claude Code settings, and `setup-docker`, which bootstrap runs to link brew's compose and buildx into `~/.docker/cli-plugins`. `mise.personal.toml`: the dotfiles, pi's among them, the bundled app removal and the LibreWolf policies a work Mac must not get. Each links its own global overlay. The installer sets `MISE_ENV` to exactly one of `work` and `personal`.
+- `mise.work.toml`: the work-only links such as the Colima template, the task that merges the work Claude Code settings, `setup-docker`, which bootstrap runs to link brew's compose and buildx into `~/.docker/cli-plugins`, and `setup-cursor`, which bootstrap runs after it to merge Cursor CLI's config and check its install. `mise.personal.toml`: the dotfiles, pi's among them, the bundled app removal and the LibreWolf policies a work Mac must not get. Each links its own global overlay. The installer sets `MISE_ENV` to exactly one of `work` and `personal`.
 - `config/`: mirrors `~/.config`. `home/`: mirrors `$HOME` for everything outside `~/.config`. `bin/`: scripts on PATH.
 - `install.sh`, `tests/smoke.sh`, `assets/`.
 

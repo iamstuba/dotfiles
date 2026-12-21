@@ -112,3 +112,40 @@ run = """
   repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
   sh "$repo/bin/check-claude-denies" "$repo/home/.claude/settings.work.json"
 """
+
+# update:all runs it last, as it runs every global post-update:* task. The
+# model check records in its state file the cursor-agent version it last
+# passed on. A new version only prints a reminder, and the line comes before
+# the check so it shows when the check fails.
+[tasks."post-update:cursor"]
+description = "Remind when cursor-agent changed since the last passing model check, then check the install."
+run = """
+  set -eu
+  repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
+  state="$HOME/.local/state/cursor-model-check/version"
+  now=$(cursor-agent --version 2>/dev/null | tr -d '[:space:]' || true)
+  if [ ! -f "$state" ]; then
+    echo "post-update:cursor: no passing model check is recorded for cursor-agent $now. Run the model check."
+  else
+    checked=$(tr -d '[:space:]' <"$state")
+    if [ "$now" != "$checked" ]; then
+      echo "post-update:cursor: cursor-agent is now $now, and the last passing model check ran on $checked. Run the model check again."
+    fi
+  fi
+  sh "$repo/bin/check-cursor"
+"""
+
+[tasks."setup-agents:cursor"]
+description = "Install herdr's Cursor CLI integration."
+# herdr refuses a symlinked directory, so ~/.cursor stays real. This half
+# needs herdr's, which config.toml defines.
+depends = ["setup-agents:herdr"]
+run = """
+  mkdir -p ~/.cursor
+  herdr integration install cursor
+"""
+
+# No run or description here, and depends for the reason config.personal.toml
+# gives for pi's half.
+[tasks.setup-agents]
+depends = ["setup-agents:cursor"]

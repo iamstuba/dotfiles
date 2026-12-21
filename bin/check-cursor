@@ -1,0 +1,39 @@
+#!/bin/sh
+# Checks that Cursor CLI on the work Mac is the cask's and keeps its privacy
+# mode. A self-update installs into ~/.local/bin, where it would shadow the
+# cask that update:apps upgrades. Privacy mode 2 and its legacy form, 1, both
+# pass. Cursor CLI caches the mode only after its first sign-in, so a missing
+# one warns and passes.
+#
+# Prints every failure, then exits 1 if there was one.
+set -eu
+
+config=$HOME/.config/cursor/cli-config.json
+failed=0
+problem() { echo "check-cursor: $*" >&2; failed=1; }
+
+for shadow in "$HOME/.local/bin/agent" "$HOME/.local/bin/cursor-agent"; do
+  # -L too, so a link to a removed install still counts.
+  if [ -e "$shadow" ] || [ -L "$shadow" ]; then
+    problem "$shadow exists, so a self-update shadows the cask"
+  fi
+done
+
+cask=$(brew --prefix)/bin/cursor-agent
+if ! found=$(command -v cursor-agent); then
+  problem "cursor-agent is not on PATH"
+elif [ "$found" != "$cask" ]; then
+  problem "cursor-agent is $found, not the cask's link $cask"
+fi
+
+mode=
+if [ -f "$config" ]; then
+  mode=$(jq -r '.privacyCache.privacyMode // empty' "$config")
+fi
+case $mode in
+  1|2) ;;
+  "") echo "check-cursor: warning: $config has no privacy mode yet. Run cursor-agent login from a terminal, pick the team in the browser, then run mise run setup-cursor." >&2 ;;
+  *) problem "$config has privacy mode $mode, not 1 or 2" ;;
+esac
+
+exit "$failed"

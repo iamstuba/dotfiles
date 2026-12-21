@@ -36,6 +36,16 @@ run = """
   done
 """
 
+# The merge reads ~/.claude/settings.json for the denies Cursor CLI can't
+# read there itself, so it runs after setup-claude:work. Bootstrap's run holds
+# setup-claude, and this task is in its depends_post.
+[tasks.setup-cursor]
+description = "Merge the work fragment into Cursor CLI's config, then check the install."
+run = """
+  "{{ config_root }}/bin/merge-cursor-config" "{{ config_root }}/home/.config/cursor/cli-config.work.json"
+  "{{ config_root }}/bin/check-cursor"
+"""
+
 # No run or description, for setup-claude's reason.
 [tasks.bootstrap]
-depends_post = ["setup-docker"]
+depends_post = ["setup-docker", "setup-cursor"]

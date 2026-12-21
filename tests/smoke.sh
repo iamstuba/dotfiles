@@ -95,11 +95,15 @@ if set(work) - {"tools", "env", "settings", "hooks", "tasks"}:
 # anything, anywhere, on the work Mac.
 if set(work.get("hooks", {})) - {"postinstall"}:
     errs.append(f"work overlay's hooks are {sorted(work['hooks'])}, not only postinstall")
-# A block named after a config.toml task may carry depends_post and nothing
-# else, for the reason config.personal.toml's blocks may not.
+# A block named after a config.toml task may carry depends or depends_post
+# and nothing else, for the reason config.personal.toml's blocks may not.
 for name, task in work.get("tasks", {}).items():
-    if name in global_cfg.get("tasks", {}) and set(task) != {"depends_post"}:
-        errs.append(f"config.work.toml's {name} carries {sorted(task)}, not only depends_post")
+    if name in global_cfg.get("tasks", {}) and not set(task) <= {"depends", "depends_post"}:
+        errs.append(f"config.work.toml's {name} carries {sorted(task)}, not only depends or depends_post")
+    # Cursor CLI's half may depend on herdr's, which config.toml defines.
+    for dep in task.get("depends", []):
+        if dep not in work.get("tasks", {}) and dep != "setup-agents:herdr":
+            errs.append(f"config.work.toml's {name} runs {dep} before it, which the file never defines")
     for dep in task.get("depends_post", []):
         if dep not in work.get("tasks", {}):
             errs.append(f"config.work.toml's {name} runs {dep} after it, which the file never defines")
@@ -2774,6 +2778,86 @@ else
   printf 'skip cursor-agent updater off: cursor-agent is not on PATH\n'
 fi
 
+# check-cursor in a temp HOME. A brew stub names a temp prefix, and the
+# cursor-agent stub in its bin plays the cask's link.
+chk=$tmp_home/check-cursor
+chk_prefix=$chk/prefix
+mkdir -p "$chk/brew" "$chk_prefix/bin" "$chk/other"
+printf '#!/bin/sh\n[ "$*" = --prefix ] && echo "%s"\n' "$chk_prefix" >"$chk/brew/brew"
+printf '#!/bin/sh\necho "${CURSOR_STUB_VERSION:-2026.12.15-stub}"\n' >"$chk_prefix/bin/cursor-agent"
+cp "$chk_prefix/bin/cursor-agent" "$chk/other/cursor-agent"
+chmod +x "$chk/brew/brew" "$chk_prefix/bin/cursor-agent" "$chk/other/cursor-agent"
+chk_cask=$chk/brew:$chk_prefix/bin
+# jq alone, because its directory may hold this Mac's own cursor-agent.
+mkdir -p "$chk/jq"
+ln -s "$cc_jq" "$chk/jq/jq"
+chk_cfg=$chk/home/.config/cursor/cli-config.json
+chk_home() { # $1: the privacy mode as JSON, or empty for none
+  rm -rf "$chk/home"
+  mkdir -p "$chk/home/.config/cursor"
+  if [ -n "$1" ]; then
+    printf '{"channel": "static", "privacyCache": {"privacyMode": %s}}\n' "$1" >"$chk_cfg"
+  else
+    printf '{"channel": "static"}\n' >"$chk_cfg"
+  fi
+}
+chk_run() { # $1: the PATH before jq's and the system's
+  HOME=$chk/home PATH=$1:$chk/jq:/usr/bin:/bin "$root/bin/check-cursor" >"$chk/out" 2>"$chk/err"
+}
+for mode in 1 2; do
+  chk_home "$mode"
+  chk_run "$chk_cask" || fail "check-cursor failed on privacy mode $mode: $(cat "$chk/err")"
+  [ -s "$chk/err" ] && fail "check-cursor on privacy mode $mode said: $(cat "$chk/err")"
+done
+chk_home 3
+chk_run "$chk_cask" && fail "check-cursor passed privacy mode 3"
+[ "$(cat "$chk/err")" = "check-cursor: $chk_cfg has privacy mode 3, not 1 or 2" ] \
+  || fail "check-cursor on privacy mode 3 said: $(cat "$chk/err")"
+# Before the first sign-in Cursor CLI has cached no mode, so the check only warns.
+chk_home ""
+chk_run "$chk_cask" || fail "check-cursor failed on a config with no privacy mode: $(cat "$chk/err")"
+[ "$(cat "$chk/err")" = "check-cursor: warning: $chk_cfg has no privacy mode yet. Run cursor-agent login from a terminal, pick the team in the browser, then run mise run setup-cursor." ] \
+  || fail "check-cursor on a config with no privacy mode said: $(cat "$chk/err")"
+rm -f "$chk_cfg"
+chk_run "$chk_cask" || fail "check-cursor failed with no config: $(cat "$chk/err")"
+grep -q 'has no privacy mode yet' "$chk/err" || fail "check-cursor with no config said: $(cat "$chk/err")"
+# A self-update installs into ~/.local/bin, and either name there shadows the
+# cask, even while it is not first on PATH.
+for shadow in agent cursor-agent; do
+  chk_home 2
+  mkdir -p "$chk/home/.local/bin"
+  ln -s "$chk/missing" "$chk/home/.local/bin/$shadow"
+  chk_run "$chk_cask" && fail "check-cursor passed with ~/.local/bin/$shadow"
+  [ "$(cat "$chk/err")" = "check-cursor: $chk/home/.local/bin/$shadow exists, so a self-update shadows the cask" ] \
+    || fail "check-cursor with ~/.local/bin/$shadow said: $(cat "$chk/err")"
+done
+chk_home 2
+chk_run "$chk/other:$chk_cask" && fail "check-cursor passed with another cursor-agent first on PATH"
+[ "$(cat "$chk/err")" = "check-cursor: cursor-agent is $chk/other/cursor-agent, not the cask's link $chk_prefix/bin/cursor-agent" ] \
+  || fail "check-cursor with another cursor-agent first on PATH said: $(cat "$chk/err")"
+chk_run "$chk/brew" && fail "check-cursor passed with no cursor-agent on PATH"
+[ "$(cat "$chk/err")" = "check-cursor: cursor-agent is not on PATH" ] \
+  || fail "check-cursor with no cursor-agent on PATH said: $(cat "$chk/err")"
+ok "check-cursor"
+
+# setup-cursor's run text, run as mise runs it, against the same stubs. A
+# fresh HOME gets the fragment, then the check warns on the missing mode.
+chk_setup=$(yq -p toml -o json mise.work.toml | yq -r '.tasks."setup-cursor".run // ""' | sed "s|{{ config_root }}|$root|g")
+[ -n "$chk_setup" ] || fail "setup-cursor: mise.work.toml has no run text for it"
+chk_setup_run() {
+  HOME=$chk/home PATH=$chk_cask:$chk/jq:/usr/bin:/bin MERGE_CURSOR_MANAGED_DIR=$chk/managed \
+    sh -o errexit -c "$chk_setup" >"$chk/out" 2>"$chk/err"
+}
+rm -rf "$chk/home"
+mkdir -p "$chk/home"
+chk_setup_run || fail "setup-cursor on a fresh HOME failed: $(cat "$chk/err")"
+[ "$(jq -c '[.channel, .approvalMode]' "$chk_cfg")" = '["static","auto-review"]' ] \
+  || fail "setup-cursor on a fresh HOME wrote: $(cat "$chk_cfg")"
+grep -q 'has no privacy mode yet' "$chk/err" || fail "setup-cursor did not run check-cursor after the merge: $(cat "$chk/err")"
+chk_home 3
+chk_setup_run && fail "setup-cursor passed on privacy mode 3"
+ok "setup-cursor"
+
 # The status line script, run with a herdr stub that logs its arguments and
 # prints, so output leaking into the status line shows. The token names must
 # be the three that herdr's Claude rows render, or a level goes uncolored or
@@ -4663,6 +4747,58 @@ if command -v mise >/dev/null 2>&1; then
     || fail "work env: tasks info post-update:claude-denies failed: $(cat "$env_home/stderr")"
   printf '%s' "$env_denies_run" | grep -q 'bin/check-claude-denies" "$repo/home/.claude/settings.work.json"' \
     || fail "work env: post-update:claude-denies does not check the work fragment: $env_denies_run"
+  printf '%s\n' "$env_post_work" | grep -qx 'post-update:cursor' \
+    || fail "work env: update:all would not run post-update:cursor: $env_post_work"
+  printf '%s\n' "$env_post_base" | grep -qx 'post-update:cursor' \
+    && fail "work env: a Mac without the overlay gets post-update:cursor"
+  # The run text as mise holds it, run in check-cursor's temp HOME and against
+  # its stubs. The model check's state file holds the version it last passed.
+  env_cursor_run=$(env_mise work tasks info post-update:cursor --json | jq -r '.run | join("\n")') \
+    || fail "work env: tasks info post-update:cursor failed: $(cat "$env_home/stderr")"
+  env_cursor() { # $1: the state file's contents, or empty for no file
+    chk_home 2
+    if [ -n "$1" ]; then
+      mkdir -p "$chk/home/.local/state/cursor-model-check"
+      printf '%s' "$1" >"$chk/home/.local/state/cursor-model-check/version"
+    fi
+    HOME=$chk/home DOTFILES=$root PATH=$chk_cask:$chk/jq:/usr/bin:/bin \
+      sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1
+  }
+  env_cursor "  2026.12.15-stub
+" || fail "work env: post-update:cursor failed on the checked version: $(cat "$chk/out")"
+  [ -s "$chk/out" ] && fail "work env: post-update:cursor on the checked version printed: $(cat "$chk/out")"
+  env_cursor "2026.12.10-old
+" || fail "work env: post-update:cursor failed on a new version: $(cat "$chk/out")"
+  [ "$(cat "$chk/out")" = "post-update:cursor: cursor-agent is now 2026.12.15-stub, and the last passing model check ran on 2026.12.10-old. Run the model check again." ] \
+    || fail "work env: post-update:cursor on a new version printed: $(cat "$chk/out")"
+  env_cursor "" || fail "work env: post-update:cursor failed with no state file: $(cat "$chk/out")"
+  [ "$(cat "$chk/out")" = "post-update:cursor: no passing model check is recorded for cursor-agent 2026.12.15-stub. Run the model check." ] \
+    || fail "work env: post-update:cursor with no state file printed: $(cat "$chk/out")"
+  # A failed check fails the task, and the reminder still prints first.
+  chk_home 3
+  HOME=$chk/home DOTFILES=$root PATH=$chk_cask:$chk/jq:/usr/bin:/bin \
+    sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1 \
+    && fail "work env: post-update:cursor passed on privacy mode 3"
+  [ "$(head -n 1 "$chk/out")" = "post-update:cursor: no passing model check is recorded for cursor-agent 2026.12.15-stub. Run the model check." ] \
+    || fail "work env: post-update:cursor on privacy mode 3 printed: $(cat "$chk/out")"
+  grep -q 'privacy mode 3, not 1 or 2' "$chk/out" \
+    || fail "work env: post-update:cursor did not run check-cursor: $(cat "$chk/out")"
+  # mise appends the overlay's depends to config.toml's, so herdr's half runs
+  # once and Cursor CLI's waits for it.
+  env_agents_work=$(env_mise work tasks info setup-agents --json) \
+    || fail "work env: tasks info setup-agents under work failed: $(cat "$env_home/stderr")"
+  env_agents_base=$(env_mise "" tasks info setup-agents --json) \
+    || fail "work env: tasks info setup-agents failed: $(cat "$env_home/stderr")"
+  [ "$(printf '%s' "$env_agents_work" | jq -c '.depends | sort')" = '["setup-agents:cursor","setup-agents:herdr"]' ] \
+    || fail "work env: under work, setup-agents depends on: $env_agents_work"
+  [ "$(printf '%s' "$env_agents_base" | jq -c '.depends')" = '["setup-agents:herdr"]' ] \
+    || fail "work env: without the overlay, setup-agents depends on: $env_agents_base"
+  [ "$(printf '%s\n%s\n' "$env_agents_work" "$env_agents_base" | jq -s -c '.[0].run == .[1].run and (.[0].run | length > 0)')" = true ] \
+    || fail "work env: under work, setup-agents' run is not config.toml's: $env_agents_work"
+  env_agents_cursor=$(env_mise work tasks info setup-agents:cursor --json) \
+    || fail "work env: tasks info setup-agents:cursor failed: $(cat "$env_home/stderr")"
+  [ "$(printf '%s' "$env_agents_cursor" | jq -c '.depends')" = '["setup-agents:herdr"]' ] \
+    || fail "work env: setup-agents:cursor depends on: $env_agents_cursor"
   # The overlay's list replaces config.toml's, so a lost node here stops node
   # reading .nvmrc on the work Mac only.
   env_idiomatic=$(env_mise work settings get idiomatic_version_file_enable_tools) \
@@ -4790,6 +4926,17 @@ if command -v mise >/dev/null 2>&1; then
   wire_mise personal tasks info setup-claude:work >/dev/null \
     && fail "setup-claude wiring: a personal Mac defines setup-claude:work"
   ok "setup-claude wiring"
+  # Bootstrap's run holds setup-claude, so setup-cursor's merge reads the
+  # Claude denies setup-claude:work just merged.
+  wire_boot_work=$(wire_mise work tasks info bootstrap --json) \
+    || fail "setup-cursor wiring: tasks info bootstrap under work failed: $(cat "$wire_home/stderr")"
+  [ "$(printf '%s' "$wire_boot_work" | jq -c '.depends_post | (index("setup-docker") // -1) as $d | (index("setup-cursor") // -1) as $c | $d >= 0 and $c > $d')" = true ] \
+    || fail "setup-cursor wiring: under work, bootstrap does not run setup-cursor after setup-docker: $wire_boot_work"
+  wire_boot_personal=$(wire_mise personal tasks info bootstrap --json) \
+    || fail "setup-cursor wiring: tasks info bootstrap under personal failed: $(cat "$wire_home/stderr")"
+  [ "$(printf '%s' "$wire_boot_personal" | jq -c '.depends_post // [] | index("setup-cursor")')" = null ] \
+    || fail "setup-cursor wiring: under personal, bootstrap runs setup-cursor: $wire_boot_personal"
+  ok "setup-cursor wiring"
 else
   printf 'skip setup-claude wiring: mise is not on PATH\n'
 fi
