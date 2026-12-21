@@ -229,6 +229,26 @@ for name, cfg in (("config/mise/config.toml", global_cfg), ("mise.toml", root)):
                     errs.append(f"{name} runs {tool}: {line.strip()!r}")
     if "pi" in cfg.get("settings", {}).get("minimum_release_age_excludes", []):
         errs.append(f"{name} excludes pi from the release age; config.personal.toml does")
+# Cursor CLI is work-only, so its links and tasks live in the two work files.
+# Each tool's registry names, the paths its links take, and a task line that
+# runs it or names one of those paths.
+work_only = {
+    "Cursor CLI": (("cursor-cli", "cursor-agent"), ("~/.cursor", "~/.config/cursor", "~/AGENTS.md"),
+                   re.compile(r"cursor-agent|(?:~|\$HOME|\$\{HOME\})/(?:\.cursor|\.config/cursor|AGENTS\.md)\b")),
+}
+for name, cfg in (("mise.toml", root), ("mise.personal.toml", personal),
+                  ("config/mise/config.toml", global_cfg), ("config/mise/config.personal.toml", global_personal)):
+    for tool, (keys, link_paths, cmd) in work_only.items():
+        for key in cfg.get("tools", {}):
+            if re.split(r"[:/]", key)[-1] in keys:
+                errs.append(f"{name} declares {key}; {tool} is in Brewfile.work")
+        for target in cfg.get("dotfiles", {}):
+            if any(target == p or target.startswith(p + "/") for p in link_paths):
+                errs.append(f"{name} links {target}; {tool}'s links are in mise.work.toml")
+        for text in strings([cfg.get("tasks", {}), cfg.get("bootstrap", {}).get("hooks", {})]):
+            for line in text.splitlines():
+                if cmd.search(line):
+                    errs.append(f"{name} runs {tool}: {line.strip()!r}")
 # herdr runs on both Macs, so the shared half holds its link and setup task,
 # and neither personal file names either. The Brewfile check below finds its
 # package.
@@ -319,8 +339,12 @@ for p in sorted(pathlib.Path(".").glob("Brewfile*")):
             brew_names[m.group(2).rsplit("/", 1)[-1]] = f"{p}:{n}"
             if m.group(2) == "herdr" and p.name != "Brewfile":
                 errs.append(f"{p}:{n} installs herdr, which the shared Brewfile installs for both Macs")
+            if m.group(2) == "cursor-cli" and p.name != "Brewfile.work":
+                errs.append(f"{p}:{n} installs cursor-cli, which only the work Mac gets")
 if "herdr" not in brew_names:
     errs.append("no Brewfile installs herdr, so neither Mac gets it")
+if "cursor-cli" not in brew_names:
+    errs.append("no Brewfile installs cursor-cli, so the work Mac has no Cursor CLI")
 # No tool from two sources. A renamed tool, such as git-delta against delta,
 # slips through, so each move drops its mise entry in the same commit.
 for name, cfg in (("config/mise/config.toml", global_cfg), ("config/mise/config.work.toml", work),
@@ -2589,6 +2613,100 @@ case $(cat "$cc/err") in
   *) fail "merge-claude-settings hid jq's own error: $(cat "$cc/err")" ;;
 esac
 ok "merge-claude-settings errors"
+
+# The work fragment for Cursor CLI. static keeps its own updater off, and the
+# fragment carries no permissions, because merge-cursor-config generates them.
+cur_frag=$root/home/.config/cursor/cli-config.work.json
+cur_got=$(jq -c '[type, .channel, .approvalMode, has("permissions")]' "$cur_frag" 2>&1) \
+  || fail "cursor fragment: $cur_frag does not parse: $cur_got"
+[ "$cur_got" = '["object","static","auto-review",false]' ] \
+  || fail "cursor fragment: [type, channel, approvalMode, has permissions] is $cur_got"
+ok "cursor fragment"
+
+# merge-cursor-config in a temp HOME, with jq's own directory on PATH for the
+# reason setup-claude gives.
+cur=$tmp_home/cursor
+mkdir -p "$cur"
+cur_cfg=$cur/home/.config/cursor/cli-config.json
+mcc_run() { # $1: the directory whose jq the merge uses, $2: the fragment
+  HOME=$cur/home PATH=$1:/usr/bin:/bin "$root/bin/merge-cursor-config" "$2" >/dev/null 2>"$cur/err"
+}
+
+# A fresh Mac gets the fragment and nothing else.
+rm -rf "$cur/home"
+mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config on a fresh Mac exited nonzero: $(cat "$cur/err")"
+[ "$(jq -c . "$cur_cfg")" = "$(jq -c . "$cur_frag")" ] \
+  || fail "merge-cursor-config on a fresh Mac wrote: $(cat "$cur_cfg")"
+
+# The Mac's own keys survive, and a fragment key replaces the Mac's value
+# whole. The permission lists only grow: the Mac's entries keep their place, an
+# entry it has is not added twice, and a list the fragment lacks stays as it is.
+printf '%s\n' '{"model": "mine", "approvalMode": "allowlist", "display": {"mode": "zen", "hints": true}, "permissions": {"allow": ["Shell(ls)"], "deny": ["Read(mine)", "Read(.env)"], "ask": ["Shell(mine)"]}}' \
+  >"$cur_cfg"
+printf '%s\n' '{"approvalMode": "auto-review", "display": {"mode": "full"}, "permissions": {"allow": ["Shell(git)", "Shell(ls)"], "deny": ["Read(.env)", "Write(x)"]}}' \
+  >"$cur/lists.json"
+mcc_run "$cc_jq_dir" "$cur/lists.json" || fail "merge-cursor-config on a Mac's file exited nonzero: $(cat "$cur/err")"
+[ "$(jq -c . "$cur_cfg")" = '{"model":"mine","approvalMode":"auto-review","display":{"mode":"full"},"permissions":{"allow":["Shell(ls)","Shell(git)"],"deny":["Read(mine)","Read(.env)","Write(x)"],"ask":["Shell(mine)"]}}' ] \
+  || fail "merge-cursor-config on a Mac's file wrote: $(jq -c . "$cur_cfg")"
+
+# A second run changes nothing, so the file is not rewritten under a running
+# Cursor CLI.
+cur_before=$(stat -f "%i %m" "$cur_cfg")
+sleep 1
+mcc_run "$cc_jq_dir" "$cur/lists.json" || fail "merge-cursor-config's second run exited nonzero: $(cat "$cur/err")"
+[ "$(stat -f "%i %m" "$cur_cfg")" = "$cur_before" ] || fail "merge-cursor-config rewrote an unchanged file"
+
+# A run that changes the file keeps its mode and inode, for the reason
+# setup-claude:work gives.
+chmod 640 "$cur_cfg"
+cur_inode=$(stat -f %i "$cur_cfg")
+mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config's changing run exited nonzero: $(cat "$cur/err")"
+[ "$(jq -r .approvalMode "$cur_cfg")" = auto-review ] && [ "$(jq -r .channel "$cur_cfg")" = static ] \
+  || fail "merge-cursor-config's changing run wrote: $(jq -c . "$cur_cfg")"
+[ "$(stat -f %Lp "$cur_cfg")" = 640 ] || fail "merge-cursor-config changed the file's mode to $(stat -f %Lp "$cur_cfg")"
+[ "$(stat -f %i "$cur_cfg")" = "$cur_inode" ] || fail "merge-cursor-config replaced the file instead of writing it in place"
+ok "merge-cursor-config"
+
+# Each bad input fails before the script creates anything, with
+# merge-claude-settings' messages, so a fresh HOME stays empty.
+mcc_fails() { # $1: what the input is, $2: the jq directory, $3: the fragment
+  rm -rf "$cur/home"
+  mkdir -p "$cur/home"
+  mcc_run "$2" "$3" && fail "merge-cursor-config merged $1"
+  [ -z "$(ls -A "$cur/home")" ] || fail "merge-cursor-config wrote into HOME on $1: $(find "$cur/home")"
+}
+mcc_fails "a missing fragment" "$cc_jq_dir" "$cur/missing.json"
+[ "$(cat "$cur/err")" = "merge-cursor-config: $cur/missing.json is missing" ] \
+  || fail "merge-cursor-config on a missing fragment said: $(cat "$cur/err")"
+mcc_fails "a fragment that is not JSON" "$cc_jq_dir" "$cc/broken.json"
+case $(cat "$cur/err") in
+  *"$cc/broken.json does not parse as a JSON object: jq: parse error"*) ;;
+  *) fail "merge-cursor-config on a fragment that is not JSON said: $(cat "$cur/err")" ;;
+esac
+mcc_fails "a fragment that is an array" "$cc_jq_dir" "$cc/array.json"
+[ "$(cat "$cur/err")" = "merge-cursor-config: $cc/array.json does not parse as a JSON object" ] \
+  || fail "merge-cursor-config on an array fragment said: $(cat "$cur/err")"
+mcc_fails "with a jq that cannot run" "$cc/badjq" "$cur_frag"
+case $(cat "$cur/err") in
+  *"jq stub cannot run"*) ;;
+  *) fail "merge-cursor-config hid jq's own error: $(cat "$cur/err")" ;;
+esac
+ok "merge-cursor-config errors"
+
+# Cursor CLI itself reads the merged file and keeps its updater off. It reads
+# $XDG_CONFIG_HOME/cursor, or ~/.cursor when that is unset, so both point into
+# the temp HOME. It rewrites the file with its defaults, so this runs last.
+if cur_agent=$(command -v cursor-agent); then
+  rm -rf "$cur/home"
+  mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config before cursor-agent about exited nonzero: $(cat "$cur/err")"
+  cur_about=$(HOME=$cur/home XDG_CONFIG_HOME=$cur/home/.config "$cur_agent" about 2>&1) \
+    || fail "cursor-agent about exited nonzero: $cur_about"
+  printf '%s\n' "$cur_about" | grep -qE '^Latest +disabled$' \
+    || fail "cursor-agent about with the merged config did not show its updater off: $cur_about"
+  ok "cursor-agent updater off"
+else
+  printf 'skip cursor-agent updater off: cursor-agent is not on PATH\n'
+fi
 
 # The status line script, run with a herdr stub that logs its arguments and
 # prints, so output leaking into the status line shows. The token names must

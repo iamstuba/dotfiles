@@ -1,0 +1,36 @@
+#!/bin/sh
+# Merges a fragment into Cursor CLI's ~/.config/cursor/cli-config.json by
+# merge-claude-settings' rules, which its header lists. The lists that only
+# grow here are permissions.allow and permissions.deny.
+#
+# Cursor CLI reads $XDG_CONFIG_HOME/cursor, and ~/.cursor when that is unset.
+# .zshenv sets it to ~/.config on every shell, so this path is written as is.
+set -eu
+
+die() { echo "merge-cursor-config: $*" >&2; exit 1; }
+[ $# -eq 1 ] || die "usage: merge-cursor-config <fragment>"
+fragment=$1
+config=$HOME/.config/cursor/cli-config.json
+
+# These checks run before the script creates anything, so a bad fragment
+# leaves HOME as it was.
+[ -f "$fragment" ] || die "$fragment is missing"
+jq_err=$(jq -e 'type == "object"' "$fragment" 2>&1 >/dev/null) \
+  || die "$fragment does not parse as a JSON object${jq_err:+: $jq_err}"
+
+mkdir -p "$HOME/.config/cursor"
+[ -e "$config" ] || printf '{}\n' >"$config"
+merged=$(mktemp)
+trap 'rm -f "$merged"' EXIT
+jq --slurpfile frag "$fragment" '
+  ($frag[0].permissions // {}) as $want
+  | reduce ("allow", "deny") as $list (.;
+      if $want | has($list) then
+        (.permissions[$list] // []) as $have
+        | .permissions[$list] = $have + [$want[$list][] | select(IN($have[]) | not)]
+      else . end)
+  | reduce ($frag[0] | del(.permissions) | to_entries[]) as $e (.; .[$e.key] = $e.value)
+' "$config" >"$merged"
+if ! jq -e --slurpfile old "$config" '. == $old[0]' "$merged" >/dev/null; then
+  cat "$merged" >"$config"
+fi

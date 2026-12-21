@@ -39,5 +39,9 @@ brew "testkube"
 brew "k6"
 # prost-build finds protoc on PATH, so the work overlay sets no PROTOC.
 brew "protobuf"
+# Cursor CLI's own updater stays off because cli-config.work.json sets
+# "channel": "static", so update:apps is the only thing that upgrades it. The
+# cask has no auto_updates, so it needs no greedy.
+cask "cursor-cli"
 # TODO: restore with the tap above.
 # brew "hashicorp/tap/vault"
