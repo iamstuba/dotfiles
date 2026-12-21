@@ -2100,6 +2100,29 @@ if not errs:
         errs.append(f"{src}: the block between the markers carries {rules} "
                     "numbered rules, expected at least 10")
 
+# Claude Code and Cursor CLI both read the file. In these two sections their
+# worktree and .scratch steps differ, so each Claude Code mechanism sits in a
+# list item of its own that names the agent, and each section has a Cursor CLI
+# item. A new Claude tool name needs adding to the pattern.
+claude_only = re.compile(r"EnterWorktree|ExitWorktree|worktree guard|\bBash\b|\bwith Read\b")
+for heading in ("Worktrees", "Scratch notes"):
+    m = re.search(rf"^## {heading}\n(.*?)(?=^## |\Z)", text, flags=re.M | re.S)
+    if not m:
+        errs.append(f"{src}: no '## {heading}' section")
+        continue
+    items = []
+    for line in m.group(1).splitlines():
+        if re.match(r"\s*- ", line):
+            items.append(line.strip()[2:])
+        elif line.strip() and items:
+            items[-1] += " " + line.strip()
+    for item in items:
+        if claude_only.search(item) and not item.startswith("In Claude Code,"):
+            errs.append(f"{src}: '{heading}' names a Claude Code mechanism in an item "
+                        f"that doesn't start 'In Claude Code,': {item[:60]}")
+    if not any(i.startswith("In Cursor CLI,") for i in items):
+        errs.append(f"{src}: '{heading}' has no item starting 'In Cursor CLI,'")
+
 for e in errs:
     print("  " + e, file=sys.stderr)
 sys.exit(1 if errs else 0)

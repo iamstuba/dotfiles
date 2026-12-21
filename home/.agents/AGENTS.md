@@ -28,11 +28,14 @@
 
 - Do any task that changes repo files in a git worktree under
   `<repo>.worktrees/<branch-slug>`, a sibling of the main checkout. Create
-  it with `git worktree add`, then switch in with EnterWorktree `path`.
-  Read-only questions need no worktree.
+  it with `git worktree add`. Read-only questions need no worktree.
 - When the main checkout has a `CLAUDE.local.md`, symlink it into a new
-  worktree by absolute path before EnterWorktree, so the worktree session
-  loads it too.
+  worktree by absolute path, so a session in the worktree loads it too.
+- In Claude Code, switch into the worktree with EnterWorktree `path`.
+- In Cursor CLI, a task that changes repo files runs in a session started
+  in its worktree. A session started in the main checkout creates the
+  worktree as above, gives me the command that starts Cursor CLI in it,
+  such as `cd <worktree> && cursor-agent`, and stops.
 - Install dependencies and run the repo's setup in a new worktree, so tests
   and lint pass there.
 - Keep the main checkout on the default branch.
@@ -43,15 +46,19 @@
 
 - Notes, specs, tickets and drafts go in `<main checkout>/.scratch/`, never
   in a worktree's `.scratch/` or the session scratchpad.
-- From a worktree session, write to `.scratch/` by leaving with ExitWorktree
-  `keep`, writing by absolute path, and returning with EnterWorktree `path`.
-  This standing instruction is the request ExitWorktree needs.
+- In Claude Code, write to `.scratch/` from a worktree session by leaving
+  with ExitWorktree `keep`, writing by absolute path, and returning with
+  EnterWorktree `path`. This standing instruction is the request
+  ExitWorktree needs.
+- In Cursor CLI, a worktree session writes the main checkout's notes by
+  absolute path. If Cursor CLI refuses the edit, hand me the note text.
 - From a worktree session, keep the shell in the worktree. Read `.scratch/`
-  with Read by absolute path. Run a command on another directory with
-  `git -C <dir>`, a build tool's project flag such as `./gradlew -p <dir>`,
-  an absolute path, or a `( cd <dir> && … )` subshell. A bare `cd` sticks,
-  and the worktree guard then refuses every later Bash command, a `cd` back
-  included. Recover with ExitWorktree `keep`, then EnterWorktree `path`.
+  with the file read tool by absolute path. Run a command on another
+  directory with `git -C <dir>`, a build tool's project flag such as
+  `./gradlew -p <dir>`, an absolute path, or a `( cd <dir> && … )` subshell.
+- In Claude Code, a bare `cd` sticks, and the worktree guard then refuses
+  every later Bash command, a `cd` back included. Recover with ExitWorktree
+  `keep`, then EnterWorktree `path`.
 - A task that spans repos keeps its notes in one repo's `.scratch/`. Each
   other repo it touches gets `.scratch/<branch-slug>.md`, holding only the
   absolute path to those notes.
