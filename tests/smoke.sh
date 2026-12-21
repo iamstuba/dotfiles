@@ -172,6 +172,7 @@ work_links = {
     "~/.config/mise/config.work.toml": "config/mise/config.work.toml",
     "~/.local/share/colima/_templates/default.yaml": "home/.local/share/colima/_templates/default.yaml",
     "~/.cursor/mcp.json": "home/.cursor/mcp.json",
+    "~/AGENTS.md": "home/.agents/AGENTS.md",
 }
 if root_work.get("dotfiles", {}) != work_links:
     errs.append(f"mise.work.toml's dotfiles are {root_work.get('dotfiles', {})}, not {work_links}, so the work overlay stops loading, loses a link or carries another Mac's")
