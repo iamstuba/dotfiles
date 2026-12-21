@@ -1659,6 +1659,18 @@ if command -v zsh >/dev/null 2>&1; then
   done
   want alias "^ll=.*--all" "ll no longer lists hidden files"
   want alias 'grep -qe "--wip--"' "gunwip still passes its pattern as an option"
+
+  cursor_args=$(PATH=/usr/bin:/bin zsh -fc '
+    source config/zsh/aliases.zsh
+    (( ! $+aliases[ca] && ! $+aliases[cn] )) || exit 1
+    hash cursor-agent=/bin/echo
+    source config/zsh/aliases.zsh
+    eval "ca --plan && cn --resume"
+  ') || fail "shell: Cursor aliases must load only when cursor-agent is available"
+  [ "$cursor_args" = '--model gpt-6.3-astra[context=1m,reasoning=high,fast=false] --plan
+--model gemini-4-neon[context=1m,reasoning_effort=high] --resume' ] \
+    || fail "shell: unexpected Cursor arguments: $cursor_args"
+
   # Counted from the file, not from memory: the number moves every time
   # an alias is added.
   count=$(section alias | grep -c "^g[a-z]*='\{0,1\}git " || true)
@@ -1672,7 +1684,7 @@ if command -v zsh >/dev/null 2>&1; then
   # An allowlist rather than a denylist of employer names, so it catches a leak
   # this test was never told to look for, and so no employer is named here.
   zsh -f -i -c 'alias' 2>/dev/null | cut -d= -f1 > "$zsh_home/allowed"
-  sed -n 's/^alias \([^=]*\)=.*/\1/p' "$root/config/zsh/aliases.zsh" >> "$zsh_home/allowed"
+  sed -n 's/^[[:space:]]*alias \([^=]*\)=.*/\1/p' "$root/config/zsh/aliases.zsh" >> "$zsh_home/allowed"
   sort -u -o "$zsh_home/allowed" "$zsh_home/allowed"
   section alias | cut -d= -f1 | sort -u > "$zsh_home/loaded"
   unexpected=$(comm -23 "$zsh_home/loaded" "$zsh_home/allowed")

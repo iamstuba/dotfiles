@@ -48,6 +48,13 @@ alias co='claude --model opus --permission-mode auto --effort high'
 alias cs='claude --model sonnet --permission-mode auto --effort high'
 alias ch='claude --model haiku --permission-mode auto --effort high'
 
+# ----------------------------------------------------------------- cursor --
+# The short `-high` IDs also match smaller context windows.
+if (( $+commands[cursor-agent] )); then
+  alias ca='cursor-agent --model "gpt-6.3-astra[context=1m,reasoning=high,fast=false]"'
+  alias cn='cursor-agent --model "gemini-4-neon[context=1m,reasoning_effort=high]"'
+fi
+
 # ----------------------------------------------------------------- listing --
 alias ll='eza --icons --git --all --long'  # hidden files too, as ls -al shows them
 
