@@ -3,10 +3,12 @@
 # merge-claude-settings' rules, which its header lists. The lists that only
 # grow here are permissions.allow and permissions.deny.
 #
-# The same run adds to permissions.deny each deny in ~/.claude/settings.json
-# that Cursor CLI can't read there itself, translated to Cursor CLI's forms. A
-# deny in a form this script doesn't know fails the run and names the entry, so
-# a new kind of deny can't drop out unseen.
+# The same run adds to permissions.deny each Claude Code deny on this Mac that
+# Cursor CLI can't read itself, translated to Cursor CLI's forms: those in
+# ~/.claude/settings.json it skips, and every deny in the managed Claude
+# settings, which it never reads. Allows there are never read. A deny in a form
+# this script doesn't know fails the run and names the entry, so a new kind of
+# deny can't drop out unseen.
 #
 # Cursor CLI reads $XDG_CONFIG_HOME/cursor, and ~/.cursor when that is unset.
 # .zshenv sets it to ~/.config on every shell, so this path is written as is.
@@ -17,6 +19,8 @@ die() { echo "merge-cursor-config: $*" >&2; exit 1; }
 fragment=$1
 config=$HOME/.config/cursor/cli-config.json
 claude=$HOME/.claude/settings.json
+# The smoke test points this at a temp folder.
+managed=${MERGE_CURSOR_MANAGED_DIR:-/Library/Application Support/ClaudeCode}
 
 # These checks run before the script creates anything, so a bad fragment
 # leaves HOME as it was.
@@ -59,6 +63,10 @@ trap 'rm -f "$generated" "$merged"' EXIT
 if [ -f "$claude" ]; then
   translate claude "$claude" >>"$generated" || die "$claude could not be read"
 fi
+for f in "$managed/managed-settings.json" "$managed/managed-settings.d"/*.json; do
+  [ -f "$f" ] || continue
+  translate managed "$f" >>"$generated" || die "$f could not be read"
+done
 bad=$(jq -r 'select(startswith("error: ")) | ltrimstr("error: ")' "$generated")
 [ -z "$bad" ] || die "$(printf '%s\n' "$bad" | head -1)"
 

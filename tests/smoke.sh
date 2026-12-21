@@ -2717,6 +2717,33 @@ mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with Claude denies
   || fail "merge-cursor-config translated the Claude denies to: $(jq -c .permissions "$cur_cfg")"
 ok "merge-cursor-config claude denies"
 
+# The managed Claude settings: the main file and every .json in the drop-in
+# folder, deny only. Cursor CLI reads none of them, so Bash() and anchored
+# Read() are copied as they are. An entry that is already there, or that two
+# sources share, goes in once.
+mkdir -p "$cur/managed/managed-settings.d"
+printf '%s\n' '{"permissions": {"allow": ["Bash(ls)"], "deny": ["Bash(curl *)", "Read(~/.sample/config)", "Read(.env)", "Edit(~/.sample/config)"]}}' \
+  >"$cur/managed/managed-settings.json"
+printf '%s\n' '{"permissions": {"deny": ["mcp__claude_ai_Notion__notion-create-pages", "Read(sample.key)"]}}' \
+  >"$cur/managed/managed-settings.d/a.json"
+printf '%s\n' '{"env": {}}' >"$cur/managed/managed-settings.d/b.json"
+printf '%s\n' 'not json, and not read' >"$cur/managed/managed-settings.d/notes.txt"
+mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with managed denies exited nonzero: $(cat "$cur/err")"
+[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)","Bash(curl *)","Read(~/.sample/config)","Write(~/.sample/config)","Mcp(notion:notion-create-pages)","Read(**/sample.key)"]}' ] \
+  || fail "merge-cursor-config translated the managed denies to: $(jq -c .permissions "$cur_cfg")"
+
+# A managed file that does not parse fails the run before it writes.
+printf '{' >"$cur/managed/managed-settings.d/c.json"
+cur_kept=$(cat "$cur_cfg")
+mcc_run "$cc_jq_dir" "$cur_frag" && fail "merge-cursor-config merged with a managed file that does not parse"
+case $(cat "$cur/err") in
+  *"merge-cursor-config: $cur/managed/managed-settings.d/c.json could not be read"*) ;;
+  *) fail "merge-cursor-config on a managed file that does not parse said: $(cat "$cur/err")" ;;
+esac
+[ "$(cat "$cur_cfg")" = "$cur_kept" ] || fail "merge-cursor-config wrote with a managed file that does not parse"
+rm -rf "$cur/managed"
+ok "merge-cursor-config managed denies"
+
 # A deny in a form the script does not know, or for a connector its table
 # lacks, fails before anything is written and names the entry.
 mcc_unknown() { # $1: the deny, $2: what the message must say
