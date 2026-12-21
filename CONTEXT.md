@@ -141,8 +141,12 @@ One named section of the smoke test, passing or failing on its own line. Asks th
 _Avoid_: block, assertion, case
 
 **Live check**:
-A check run once on a real Mac against real services, its result recorded in the issue that ran it. Never part of the smoke test.
+A check run by hand on a real Mac against real services, once or again after a change, its result recorded in the issue that ran it. Never part of the smoke test.
 _Avoid_: probe, one-off test, manual test
+
+**Model check**:
+The live check that confirms the shared instruction file, the rules and the skills load and get followed under each model the owner runs in Cursor CLI. Its parts are tasks, not probes.
+_Avoid_: per-model probe, eval
 
 **Launcher**:
 The field on Cmd+Space that opens apps, pastes from clipboard history and answers sums. Vorssaint's Command Bar.
