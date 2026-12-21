@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "linear": {"url": "https://mcp.linear.app/mcp"},
+    "grafana": {"url": "https://mcp.grafana.com/mcp"},
+    "notion": {"url": "https://mcp.notion.com/mcp"},
+    "wiz": {"url": "https://mcp.app.wiz.io"}
+  }
+}

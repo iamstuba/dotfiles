@@ -171,6 +171,7 @@ if "setup-claude" in work.get("tasks", {}):
 work_links = {
     "~/.config/mise/config.work.toml": "config/mise/config.work.toml",
     "~/.local/share/colima/_templates/default.yaml": "home/.local/share/colima/_templates/default.yaml",
+    "~/.cursor/mcp.json": "home/.cursor/mcp.json",
 }
 if root_work.get("dotfiles", {}) != work_links:
     errs.append(f"mise.work.toml's dotfiles are {root_work.get('dotfiles', {})}, not {work_links}, so the work overlay stops loading, loses a link or carries another Mac's")
@@ -2629,6 +2630,15 @@ cur_got=$(jq -c '[type, .channel, .approvalMode, has("permissions")]' "$cur_frag
   || fail "cursor fragment: [type, channel, approvalMode, has permissions] is $cur_got"
 ok "cursor fragment"
 
+# Cursor CLI's MCP servers. Each entry holds a url and nothing else, so no
+# entry starts a local command or carries a header.
+cur_mcp=$root/home/.cursor/mcp.json
+cur_got=$(jq -c '.mcpServers' "$cur_mcp" 2>&1) || fail "cursor mcp: $cur_mcp does not parse: $cur_got"
+[ "$cur_got" = '{"linear":{"url":"https://mcp.linear.app/mcp"},"grafana":{"url":"https://mcp.grafana.com/mcp"},"notion":{"url":"https://mcp.notion.com/mcp"},"wiz":{"url":"https://mcp.app.wiz.io"}}' ] \
+  || fail "cursor mcp: the servers are $cur_got"
+[ "$(jq -c 'keys' "$cur_mcp")" = '["mcpServers"]' ] || fail "cursor mcp: $cur_mcp holds more than mcpServers: $(jq -c 'keys' "$cur_mcp")"
+ok "cursor mcp"
+
 # merge-cursor-config in a temp HOME, with jq's own directory on PATH for the
 # reason setup-claude gives. The managed folder is a temp one too, absent until
 # a case writes it, so no run reads this Mac's.
@@ -2719,6 +2729,11 @@ printf '%s\n' '{"permissions": {"allow": ["Shell(ls)"], "deny": ["Read(mine)"]}}
 mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with Claude denies exited nonzero: $(cat "$cur/err")"
 [ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)"]}' ] \
   || fail "merge-cursor-config translated the Claude denies to: $(jq -c .permissions "$cur_cfg")"
+# An Mcp() deny binds only under the key mcp.json gives its server. The sample
+# above names every connector the merge translates.
+cur_got=$(jq -r --slurpfile mcp "$cur_mcp" '.permissions.deny[] | capture("^Mcp\\((?<k>[^:]+):").k
+  | select(. as $k | $mcp[0].mcpServers | has($k) | not)' "$cur_cfg")
+[ -z "$cur_got" ] || fail "merge-cursor-config writes Mcp() denies for $(echo $cur_got), which mcp.json has no server for"
 ok "merge-cursor-config claude denies"
 
 # The managed Claude settings: the main file and every .json in the drop-in

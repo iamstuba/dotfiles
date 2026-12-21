@@ -4,10 +4,12 @@
 # config/mise/config.work.toml.
 
 [dotfiles]
-# The global overlay itself and Colima's template. The template is a file
-# link, because a linked directory would put the VM disk in the clone.
+# The global overlay itself, Colima's template and Cursor CLI's MCP servers.
+# Each is a file link, because a linked directory would put the VM disk or
+# Cursor CLI's own state in the clone.
 "~/.config/mise/config.work.toml" = "config/mise/config.work.toml"
 "~/.local/share/colima/_templates/default.yaml" = "home/.local/share/colima/_templates/default.yaml"
+"~/.cursor/mcp.json" = "home/.cursor/mcp.json"
 
 [tasks."setup-claude:work"]
 description = "Merge the work deny and ask lists into Claude Code's settings."

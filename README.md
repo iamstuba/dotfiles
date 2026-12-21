@@ -60,6 +60,7 @@ Containers, on the work Mac only
 Cursor CLI, on the work Mac only
 
 - Run `cursor-agent login` from a terminal and pick the team in the browser. Then run `mise run setup-cursor`, which checks the privacy mode the sign-in recorded.
+- Run `cursor-agent mcp list`, then `cursor-agent mcp login <server>` for each of `linear`, `grafana`, `notion` and `wiz` that it says needs sign-in. Leave Wiz's write scope unticked.
 - Rerun `mise run setup-agents` from a terminal, not from an agent session.
 
 Slack
