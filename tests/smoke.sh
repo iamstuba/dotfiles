@@ -538,6 +538,11 @@ out=$(brew_packages "$bp/workbrew" "$bp/homebrew" work upgrade --dry-run) || fai
 + $bp/workbrew bundle install --file=$root/Brewfile.work
 + $bp/workbrew upgrade" ] || fail "brew-packages upgrade --dry-run printed:
 $out"
+printf '#!/bin/sh\necho "${HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS:-unset}" >>"%s/env"\n' "$bp" >"$bp/envbrew"
+chmod +x "$bp/envbrew"
+brew_packages "$bp/envbrew" "$bp/missing" work upgrade >/dev/null || fail "brew-packages upgrade with a stub brew"
+[ "$(sort -u "$bp/env")" = 1 ] \
+  || fail "brew-packages lets brew upgrade casks that update themselves: $(cat "$bp/env")"
 brew_packages "$bp/missing" "$bp/missing" work upgrade --dry-run >/dev/null 2>&1 \
   && fail "brew-packages upgrade with no brew succeeded"
 sh bin/brew-packages >/dev/null 2>&1 && fail "brew-packages: missing action accepted"

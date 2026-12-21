@@ -46,6 +46,12 @@ else
 fi
 if [ "${DRY_RUN:-}" ]; then printf '+ (brew is %s)\n' "$brew"; fi
 
+# Casks that update themselves, such as Vorssaint and Ghostty, stay theirs.
+# Homebrew upgrades one whose app is older than the tap even without --greedy.
+# brew may not own an app that its own updater replaced, so it falls back to
+# sudo for each file it moves, and each sudo asks for the password again.
+export HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1
+
 # A hand run has no MISE_ENV, so it reads miserc the way mise does.
 envs=${MISE_ENV:-}
 if [ -z "$envs" ] && [ -f "$HOME/.config/mise/miserc.toml" ]; then
@@ -79,9 +85,8 @@ for env in $envs; do
 done
 IFS=$old_ifs
 
-# Hand installs are upgraded too. No --greedy: it would replace the bundles of
-# casks that update themselves, such as Ghostty while it runs. A cask that
-# needs it says greedy: true on its Brewfile line.
+# Hand installs are upgraded too. No --greedy, for the same reason as the
+# export above. A cask that needs it says greedy: true on its Brewfile line.
 if [ "$action" = upgrade ]; then
   run "$brew" upgrade
 fi

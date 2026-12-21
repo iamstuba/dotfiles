@@ -104,7 +104,7 @@ control AeroSpace; allow it.
 
 What no task can do:
 
-- Karabiner-Elements, Ghostty and Vorssaint update through their own updaters. `update:apps` skips them because it doesn't pass `--greedy`.
+- Karabiner-Elements, Ghostty and Vorssaint update through their own updaters. `update:apps` skips them: it doesn't pass `--greedy`, and it sets `HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS`.
 - AeroSpace may lose its Accessibility grant when an update replaces it. Re-grant it. After an update from outside `update:apps`, quit and reopen AeroSpace or run `update:apps`.
 
 ## Rerunning
