@@ -32,10 +32,10 @@
 - When the main checkout has a `CLAUDE.local.md`, symlink it into a new
   worktree by absolute path, so a session in the worktree loads it too.
 - In Claude Code, switch into the worktree with EnterWorktree `path`.
-- In Cursor CLI, a task that changes repo files runs in a session started
-  in its worktree. A session started in the main checkout creates the
-  worktree as above, gives me the command that starts Cursor CLI in it,
-  such as `cd <worktree> && cursor-agent`, and stops.
+- In Cursor CLI, stay in the session started in the main checkout. Run
+  `cd` into the worktree once, since `cd` carries over between shell calls,
+  and edit its files by absolute path. Edit no file of the main checkout
+  outside `.scratch/`.
 - Install dependencies and run the repo's setup in a new worktree, so tests
   and lint pass there.
 - Keep the main checkout on the default branch.

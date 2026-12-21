@@ -2645,13 +2645,15 @@ case $(cat "$cc/err") in
 esac
 ok "merge-claude-settings errors"
 
-# The work fragment for Cursor CLI. static keeps its own updater off, and the
-# fragment carries no permissions, because merge-cursor-config generates them.
+# The work fragment for Cursor CLI. static keeps its own updater off. Its one
+# permission lets an edit in a worktree run without a prompt, for a session
+# started in the main checkout. It carries no denies, because
+# merge-cursor-config generates them.
 cur_frag=$root/home/.config/cursor/cli-config.work.json
-cur_got=$(jq -c '[type, .channel, .approvalMode, has("permissions")]' "$cur_frag" 2>&1) \
+cur_got=$(jq -c '[type, .channel, .approvalMode, .permissions]' "$cur_frag" 2>&1) \
   || fail "cursor fragment: $cur_frag does not parse: $cur_got"
-[ "$cur_got" = '["object","static","auto-review",false]' ] \
-  || fail "cursor fragment: [type, channel, approvalMode, has permissions] is $cur_got"
+[ "$cur_got" = '["object","static","auto-review",{"allow":["Write(~/projects/**/*.worktrees/**)"]}]' ] \
+  || fail "cursor fragment: [type, channel, approvalMode, permissions] is $cur_got"
 ok "cursor fragment"
 
 # Cursor CLI's MCP servers. Each entry holds a url and nothing else, so no
@@ -2677,7 +2679,7 @@ mcc_run() { # $1: the directory whose jq the merge uses, $2: the fragment
 # A fresh Mac gets the fragment and nothing else.
 rm -rf "$cur/home"
 mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config on a fresh Mac exited nonzero: $(cat "$cur/err")"
-[ "$(jq -c . "$cur_cfg")" = "$(jq -c . "$cur_frag")" ] \
+[ "$(jq -cS . "$cur_cfg")" = "$(jq -cS . "$cur_frag")" ] \
   || fail "merge-cursor-config on a fresh Mac wrote: $(cat "$cur_cfg")"
 
 # The Mac's own keys survive, and a fragment key replaces the Mac's value
@@ -2751,7 +2753,7 @@ printf '%s\n' '{"permissions": {"allow": ["Bash(ls)"], "ask": ["Bash(git push *)
   >"$cur/home/.claude/settings.json"
 printf '%s\n' '{"permissions": {"allow": ["Shell(ls)"], "deny": ["Read(mine)"]}}' >"$cur_cfg"
 mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with Claude denies exited nonzero: $(cat "$cur/err")"
-[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)"]}' ] \
+[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)","Write(~/projects/**/*.worktrees/**)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)"]}' ] \
   || fail "merge-cursor-config translated the Claude denies to: $(jq -c .permissions "$cur_cfg")"
 # An Mcp() deny binds only under the key mcp.json gives its server. The sample
 # above names every connector the merge translates.
@@ -2772,7 +2774,7 @@ printf '%s\n' '{"permissions": {"deny": ["mcp__claude_ai_Notion__notion-create-p
 printf '%s\n' '{"env": {}}' >"$cur/managed/managed-settings.d/b.json"
 printf '%s\n' 'not json, and not read' >"$cur/managed/managed-settings.d/notes.txt"
 mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with managed denies exited nonzero: $(cat "$cur/err")"
-[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)","Bash(curl *)","Read(~/.sample/config)","Write(~/.sample/config)","Mcp(notion:notion-create-pages)","Read(**/sample.key)"]}' ] \
+[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)","Write(~/projects/**/*.worktrees/**)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)","Bash(curl *)","Read(~/.sample/config)","Write(~/.sample/config)","Mcp(notion:notion-create-pages)","Read(**/sample.key)"]}' ] \
   || fail "merge-cursor-config translated the managed denies to: $(jq -c .permissions "$cur_cfg")"
 
 # A managed file that does not parse fails the run before it writes.
