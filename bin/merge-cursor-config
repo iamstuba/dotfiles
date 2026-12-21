@@ -3,6 +3,11 @@
 # merge-claude-settings' rules, which its header lists. The lists that only
 # grow here are permissions.allow and permissions.deny.
 #
+# The same run adds to permissions.deny each deny in ~/.claude/settings.json
+# that Cursor CLI can't read there itself, translated to Cursor CLI's forms. A
+# deny in a form this script doesn't know fails the run and names the entry, so
+# a new kind of deny can't drop out unseen.
+#
 # Cursor CLI reads $XDG_CONFIG_HOME/cursor, and ~/.cursor when that is unset.
 # .zshenv sets it to ~/.config on every shell, so this path is written as is.
 set -eu
@@ -11,6 +16,7 @@ die() { echo "merge-cursor-config: $*" >&2; exit 1; }
 [ $# -eq 1 ] || die "usage: merge-cursor-config <fragment>"
 fragment=$1
 config=$HOME/.config/cursor/cli-config.json
+claude=$HOME/.claude/settings.json
 
 # These checks run before the script creates anything, so a bad fragment
 # leaves HOME as it was.
@@ -18,16 +24,53 @@ config=$HOME/.config/cursor/cli-config.json
 jq_err=$(jq -e 'type == "object"' "$fragment" 2>&1 >/dev/null) \
   || die "$fragment does not parse as a JSON object${jq_err:+: $jq_err}"
 
+# Prints the denies of Claude settings file $2 in Cursor CLI's forms, one JSON
+# string per line. $1 is "claude" for ~/.claude/settings.json, whose Bash()
+# and anchored Read() denies Cursor CLI already reads.
+translate() {
+  jq -r --arg src "$1" --arg file "$2" '
+    def anchored: test("^[~/]");
+    def inner: .[5:-1];
+    {"Linear": "linear", "Grafana_Cloud": "grafana", "Notion": "notion"} as $servers
+    | .permissions.deny // [] | .[]
+    | . as $e
+    | if test("^Bash\\(\\* \\| (bash|sh|zsh)\\)$") then
+        "Shell(\(capture("\\| (?<sh>[a-z]+)\\)$").sh):)"
+      elif test("^Bash\\(.*\\)$") then
+        if $src == "claude" then empty else . end
+      elif test("^Read\\(.*\\)$") then
+        inner | if anchored then (if $src == "claude" then empty else "Read(\(.))" end)
+                else "Read(**/\(.))" end
+      elif test("^Edit\\(.*\\)$") then
+        inner | if anchored then "Write(\(.))" else "Write(**/\(.))" end
+      elif . == "ReportFindings" then empty
+      elif test("^mcp__claude_ai_.+?__.") then
+        capture("^mcp__claude_ai_(?<server>.+?)__(?<tool>.+)$")
+        | if .server == "Slack" then empty
+          elif $servers[.server] then "Mcp(\($servers[.server]):\(.tool))"
+          else "error: \($file) denies \($e), whose connector \(.server) has no Cursor CLI key" end
+      else "error: \($file) denies \($e), a form this script does not translate" end
+    | tojson' "$2"
+}
+
+generated=$(mktemp)
+merged=$(mktemp)
+trap 'rm -f "$generated" "$merged"' EXIT
+if [ -f "$claude" ]; then
+  translate claude "$claude" >>"$generated" || die "$claude could not be read"
+fi
+bad=$(jq -r 'select(startswith("error: ")) | ltrimstr("error: ")' "$generated")
+[ -z "$bad" ] || die "$(printf '%s\n' "$bad" | head -1)"
+
 mkdir -p "$HOME/.config/cursor"
 [ -e "$config" ] || printf '{}\n' >"$config"
-merged=$(mktemp)
-trap 'rm -f "$merged"' EXIT
-jq --slurpfile frag "$fragment" '
-  ($frag[0].permissions // {}) as $want
+jq --slurpfile frag "$fragment" --slurpfile gen "$generated" '
+  ($frag[0].permissions // {}) as $p
+  | ($p + if $gen == [] then {} else {deny: (($p.deny // []) + $gen)} end) as $want
   | reduce ("allow", "deny") as $list (.;
       if $want | has($list) then
-        (.permissions[$list] // []) as $have
-        | .permissions[$list] = $have + [$want[$list][] | select(IN($have[]) | not)]
+        .permissions[$list] = reduce $want[$list][] as $e (.permissions[$list] // [];
+          if index([$e]) then . else . + [$e] end)
       else . end)
   | reduce ($frag[0] | del(.permissions) | to_entries[]) as $e (.; .[$e.key] = $e.value)
 ' "$config" >"$merged"

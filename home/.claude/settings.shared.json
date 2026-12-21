@@ -46,6 +46,7 @@
   "awaySummaryEnabled": false,
   "skipWorkflowUsageWarning": true,
   "permissions": {
+    "allow": [],
     "deny": [
       "Read(.env)",
       "Read(.env.*)",

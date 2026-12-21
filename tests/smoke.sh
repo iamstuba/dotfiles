@@ -2103,14 +2103,16 @@ ok "shared instruction file"
 # Claude Code's settings are no longer tracked: each Mac keeps its own, and
 # setup-claude merges the shared deny list and settings in. The fragment's
 # list is asserted whole rather than counted, since a count of thirteen passes
-# a file where `~/.ssh/**` became `~/.ssh.bak/**`. Nothing but deny may sit
-# under permissions, because the task merges only the lists there and would
-# drop the rest silently.
+# a file where `~/.ssh/**` became `~/.ssh.bak/**`. Nothing but allow and deny
+# may sit under permissions, because the task merges only the lists there and
+# would drop the rest silently. The empty allow is what lets Cursor CLI read
+# the file's permissions, because its schema wants both lists.
 probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
   "statusLine.type": "command",
   "statusLine.command": "~/.claude/statusline.sh",
   "syncClaudeAiSkills": false,
   "autoMemoryEnabled": false,
+  "permissions.allow": [],
   "permissions.deny": [
     "Read(.env)",
     "Read(.env.*)",
@@ -2127,8 +2129,8 @@ probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
     "Edit(~/.pi/agent/auth.json)"
   ]
 }'
-[ "$(jq -c '.permissions | keys' home/.claude/settings.shared.json)" = '["deny"]' ] \
-  || fail "home/.claude/settings.shared.json holds more than deny under permissions, which is all setup-claude merges there"
+[ "$(jq -c '.permissions | keys' home/.claude/settings.shared.json)" = '["allow","deny"]' ] \
+  || fail "home/.claude/settings.shared.json holds other than allow and deny under permissions, which is all setup-claude merges there"
 
 # The work Mac's lists, asserted whole for the reason the shared list is.
 # setup-claude:work merges only these two lists, so anything else in the file
@@ -2499,7 +2501,7 @@ cc_rest=$(jq -c 'del(.permissions)' home/.claude/settings.shared.json)
 # fails here.
 rm -rf "$cc/home"
 setup_claude ""
-[ "$(jq -c . "$cc/home/.claude/settings.json")" = "$(jq -c -n --argjson deny "$cc_deny" --argjson rest "$cc_rest" '{permissions: {deny: $deny}} + $rest')" ] \
+[ "$(jq -c . "$cc/home/.claude/settings.json")" = "$(jq -c -n --argjson deny "$cc_deny" --argjson rest "$cc_rest" '{permissions: {allow: [], deny: $deny}} + $rest')" ] \
   || fail "setup-claude on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
 [ "$(cat "$cc/log")" = "claude plugin marketplace add anthropics/claude-plugins-official
 claude plugin install mattpocock-skills@claude-plugins-official --scope user" ] \
@@ -2553,7 +2555,7 @@ grep -q 'claude is not on PATH' "$cc/err" && grep -q 'warning: check-claude-deni
 rm -rf "$cc/home"
 setup_claude "market plugin"
 setup_claude_work
-ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s --argjson rest "$cc_rest" '{permissions: {deny: add, ask: '"$ccw_ask"'}} + $rest')
+ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s --argjson rest "$cc_rest" '{permissions: {allow: [], deny: add, ask: '"$ccw_ask"'}} + $rest')
 [ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "$ccw_want" ] \
   || fail "setup-claude:work after setup-claude wrote: $(cat "$cc/home/.claude/settings.json")"
 
@@ -2624,12 +2626,14 @@ cur_got=$(jq -c '[type, .channel, .approvalMode, has("permissions")]' "$cur_frag
 ok "cursor fragment"
 
 # merge-cursor-config in a temp HOME, with jq's own directory on PATH for the
-# reason setup-claude gives.
+# reason setup-claude gives. The managed folder is a temp one too, absent until
+# a case writes it, so no run reads this Mac's.
 cur=$tmp_home/cursor
 mkdir -p "$cur"
 cur_cfg=$cur/home/.config/cursor/cli-config.json
 mcc_run() { # $1: the directory whose jq the merge uses, $2: the fragment
-  HOME=$cur/home PATH=$1:/usr/bin:/bin "$root/bin/merge-cursor-config" "$2" >/dev/null 2>"$cur/err"
+  HOME=$cur/home PATH=$1:/usr/bin:/bin MERGE_CURSOR_MANAGED_DIR=$cur/managed \
+    "$root/bin/merge-cursor-config" "$2" >/dev/null 2>"$cur/err"
 }
 
 # A fresh Mac gets the fragment and nothing else.
@@ -2692,6 +2696,41 @@ case $(cat "$cur/err") in
   *) fail "merge-cursor-config hid jq's own error: $(cat "$cur/err")" ;;
 esac
 ok "merge-cursor-config errors"
+
+# The denies Cursor CLI can't read from ~/.claude/settings.json itself. It reads
+# Bash() and ~- or /-anchored Read() there, so those are skipped. A pipe into a
+# shell never matches, because Cursor CLI checks each command of a pipeline on
+# its own, so it becomes a deny on that shell run with no arguments. Asks and
+# allows are never read.
+rm -rf "$cur/home" "$cur/managed"
+mkdir -p "$cur/home/.claude" "$cur/home/.config/cursor"
+printf '%s\n' '{"permissions": {"allow": ["Bash(ls)"], "ask": ["Bash(git push *)"], "deny": [
+  "Bash(git push --force *)", "Bash(* | bash)", "Bash(* | sh)", "Bash(* | zsh)",
+  "Read(~/.ssh/**)", "Read(/etc/master.passwd)", "Read(.env)",
+  "Edit(~/.aws/**)", "Edit(secrets/**)",
+  "mcp__claude_ai_Linear__DeleteCustomer", "mcp__claude_ai_Grafana_Cloud__query_azure_log_analytics",
+  "mcp__claude_ai_Notion__notion-calendar-*", "mcp__claude_ai_Slack__slack_add_reaction", "ReportFindings"]}}' \
+  >"$cur/home/.claude/settings.json"
+printf '%s\n' '{"permissions": {"allow": ["Shell(ls)"], "deny": ["Read(mine)"]}}' >"$cur_cfg"
+mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with Claude denies exited nonzero: $(cat "$cur/err")"
+[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)"]}' ] \
+  || fail "merge-cursor-config translated the Claude denies to: $(jq -c .permissions "$cur_cfg")"
+ok "merge-cursor-config claude denies"
+
+# A deny in a form the script does not know, or for a connector its table
+# lacks, fails before anything is written and names the entry.
+mcc_unknown() { # $1: the deny, $2: what the message must say
+  rm -rf "$cur/home"
+  mkdir -p "$cur/home/.claude"
+  jq -n --arg d "$1" '{permissions: {deny: ["Read(.env)", $d]}}' >"$cur/home/.claude/settings.json"
+  mcc_run "$cc_jq_dir" "$cur_frag" && fail "merge-cursor-config merged the deny $1"
+  [ -e "$cur/home/.config" ] && fail "merge-cursor-config wrote into HOME on the deny $1: $(find "$cur/home/.config")"
+  [ "$(cat "$cur/err")" = "merge-cursor-config: $cur/home/.claude/settings.json denies $1, $2" ] \
+    || fail "merge-cursor-config on the deny $1 said: $(cat "$cur/err")"
+}
+mcc_unknown "WebFetch(domain:example.com)" "a form this script does not translate"
+mcc_unknown "mcp__claude_ai_Gmail__send_email" "whose connector Gmail has no Cursor CLI key"
+ok "merge-cursor-config unknown denies"
 
 # Cursor CLI itself reads the merged file and keeps its updater off. It reads
 # $XDG_CONFIG_HOME/cursor, or ~/.cursor when that is unset, so both point into

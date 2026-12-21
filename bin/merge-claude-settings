@@ -4,9 +4,10 @@
 # one merge and cannot drift.
 #
 # Every Mac keeps its own ~/.claude/settings.json, because Claude Code and
-# herdr write into it. A fragment's permissions.deny and permissions.ask are
-# added to whatever is there, and nothing is removed or reordered. It skips a
-# list the fragment lacks, so a Mac never gains an empty one. Every other key
+# herdr write into it. A fragment's permissions.allow, permissions.deny and
+# permissions.ask are added to whatever is there, and nothing is removed or
+# reordered. It skips a list the fragment lacks, so a Mac never gains an empty
+# one it was not given. Every other key
 # of the fragment replaces the Mac's value whole, objects included, because
 # the repo owns those settings. It rewrites the file only on a change, so a
 # running Claude Code sees no needless write, and in place, so the mode
@@ -33,7 +34,7 @@ merged=$(mktemp)
 trap 'rm -f "$merged"' EXIT
 jq --slurpfile frag "$fragment" '
   ($frag[0].permissions // {}) as $want
-  | reduce ("deny", "ask") as $list (.;
+  | reduce ("allow", "deny", "ask") as $list (.;
       if $want | has($list) then
         (.permissions[$list] // []) as $have
         | .permissions[$list] = $have + [$want[$list][] | select(IN($have[]) | not)]
