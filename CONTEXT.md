@@ -93,8 +93,12 @@ The full-screen client for reading a diff or a pull request. tuicr. Owns no git 
 _Avoid_: TUI, diff viewer, code review tool
 
 **Coding agent**:
-An agent the repo installs and configures: Claude Code on every Mac, pi on a personal Mac only. herdr owns their panes on every Mac but is not one of them.
+An agent the repo installs and configures: Claude Code on every Mac, Cursor CLI on the work Mac only, pi on a personal Mac only. herdr owns their panes on every Mac but is not one of them.
 _Avoid_: assistant, AI, bot, LLM
+
+**Cursor CLI**:
+The `cursor-agent` command from the `cursor-cli` cask, run in herdr panes on the work Mac. Not the Cursor IDE app, and not Grok Build's `grok` CLI.
+_Avoid_: Cursor, Grok Build, agent CLI
 
 **Shared instruction file**:
 `home/.agents/AGENTS.md`, the one file every coding agent on a Mac reads as its global instructions, linked to a different path in each. Half the owner's own rules, half a vendored copy of someone else's writing rules.
