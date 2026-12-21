@@ -101,3 +101,14 @@ run = """
 # instead of adding to it. A rotated CA is picked up on the next update.
 [tasks."update:tools"]
 depends_post = ["ca:refresh"]
+
+# update:all runs it last, as it runs every global post-update:* task. Unlike
+# setup-claude:work, it fails on a dead deny or a failed probe, so update:all
+# names it among its failures.
+[tasks."post-update:claude-denies"]
+description = "Print each work connector deny that matches no tool Claude Code loads."
+run = """
+  set -eu
+  repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
+  sh "$repo/bin/check-claude-denies" "$repo/home/.claude/settings.work.json"
+"""

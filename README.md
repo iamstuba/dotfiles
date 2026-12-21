@@ -91,6 +91,11 @@ On the work Mac, `update:tools` ends with `ca:refresh`, which re-exports the
 System keychain's CAs and imports them into every mise JDK, so
 `mise run ca:refresh` alone is enough after a CA rotation.
 
+On the work Mac, `update:all` also runs `post-update:claude-denies`, which
+fails when a connector deny in `home/.claude/settings.work.json` matches no
+tool Claude Code loads, such as after a connector renames its tools. It makes
+one short model call and fails too when Claude Code is offline or signed out.
+
 The Colima VM needs `colima restart` when `ca:refresh` prints it as the next
 step. A change to the tracked Colima template reaches an existing VM only
 after `colima delete` and a fresh `colima start`.

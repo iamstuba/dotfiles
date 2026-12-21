@@ -101,7 +101,7 @@ _Avoid_: assistant, AI, bot, LLM
 _Avoid_: CLAUDE.md, rules file, system prompt
 
 **Shared settings**:
-`home/.claude/settings.shared.json`, the Claude Code deny list and status line every Mac gets. `setup-claude` adds its entries to the Mac's own `~/.claude/settings.json` and replaces that file's `statusLine`, which is never tracked or linked because Claude Code and herdr write into it. The work Mac also gets `home/.claude/settings.work.json`, whose deny and ask lists `setup-claude:work` merges the same way. That task then runs `bin/check-claude-denies`, which warns about each connector deny that matches no tool, such as one a connector's rename left behind. The merge only adds, so such a deny has to be removed from the Mac's file by hand. The rest of that file belongs to the Mac.
+`home/.claude/settings.shared.json`, the Claude Code deny list and status line every Mac gets. `setup-claude` adds its entries to the Mac's own `~/.claude/settings.json` and replaces that file's `statusLine`, which is never tracked or linked because Claude Code and herdr write into it. The work Mac also gets `home/.claude/settings.work.json`, whose deny and ask lists `setup-claude:work` merges the same way. That task and `update:all` run `bin/check-claude-denies`, which reports each connector deny that matches no tool, such as one a connector's rename left behind. The merge only adds, so such a deny has to be removed from the Mac's file by hand. The rest of that file belongs to the Mac.
 _Avoid_: settings template, base settings, tracked settings
 
 **Status line**:

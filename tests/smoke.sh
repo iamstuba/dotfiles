@@ -4465,6 +4465,20 @@ if command -v mise >/dev/null 2>&1; then
     || fail "work env: update:tools does not run ca:refresh after it: $env_tools_work"
   [ "$(printf '%s\n%s\n' "$env_tools_work" "$env_tools_base" | jq -s -c '.[0].run == .[1].run and (.[0].run | length > 0)')" = true ] \
     || fail "work env: under work, update:tools' run is not config.toml's: $env_tools_work"
+  # update:all finds its post-update tasks this way, so the deny check runs
+  # there on the work Mac only.
+  env_post_work=$(env_mise work tasks ls --global --name-only) \
+    || fail "work env: tasks ls under work failed: $(cat "$env_home/stderr")"
+  env_post_base=$(env_mise "" tasks ls --global --name-only) \
+    || fail "work env: tasks ls failed: $(cat "$env_home/stderr")"
+  printf '%s\n' "$env_post_work" | grep -qx 'post-update:claude-denies' \
+    || fail "work env: update:all would not run post-update:claude-denies: $env_post_work"
+  printf '%s\n' "$env_post_base" | grep -qx 'post-update:claude-denies' \
+    && fail "work env: a Mac without the overlay gets post-update:claude-denies"
+  env_denies_run=$(env_mise work tasks info post-update:claude-denies --json | jq -r '.run | join("\n")') \
+    || fail "work env: tasks info post-update:claude-denies failed: $(cat "$env_home/stderr")"
+  printf '%s' "$env_denies_run" | grep -q 'bin/check-claude-denies" "$repo/home/.claude/settings.work.json"' \
+    || fail "work env: post-update:claude-denies does not check the work fragment: $env_denies_run"
   # The overlay's list replaces config.toml's, so a lost node here stops node
   # reading .nvmrc on the work Mac only.
   env_idiomatic=$(env_mise work settings get idiomatic_version_file_enable_tools) \
