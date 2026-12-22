@@ -45,8 +45,6 @@ alias lg='lazygit'
 # Flags, because they beat any settings file a Mac may carry. --effort sets
 # only where a session starts, so /effort still works.
 alias co='claude --model opus --permission-mode auto --effort high'
-alias cs='claude --model sonnet --permission-mode auto --effort high'
-alias ch='claude --model haiku --permission-mode auto --effort high'
 
 # ----------------------------------------------------------------- cursor --
 # The short `-high` IDs also match smaller context windows.

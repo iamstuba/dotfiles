@@ -1,8 +1,4 @@
 {
-  "statusLine": {
-    "type": "command",
-    "command": "~/.claude/statusline.sh"
-  },
   "syncClaudeAiSkills": false,
   "autoMemoryEnabled": false,
   "model": "opus",
@@ -41,7 +37,6 @@
     "loop": "off"
   },
   "enableArtifact": false,
-  "feedbackDrafts": "off",
   "spinnerTipsEnabled": false,
   "awaySummaryEnabled": false,
   "skipWorkflowUsageWarning": true,

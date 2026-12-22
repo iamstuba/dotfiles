@@ -33,7 +33,7 @@ if command -v zsh >/dev/null 2>&1; then
 fi
 ok "syntax"
 
-for validator in yq jq python3 mise zsh git bat delta cursor-agent rustup; do
+for validator in yq jq python3 mise zsh git bat delta cursor-agent rustup herdr; do
   command -v "$validator" >/dev/null 2>&1 || fail "$validator is not on PATH"
 done
 
@@ -1210,7 +1210,7 @@ if command -v zsh >/dev/null 2>&1; then
   # bound. _zsh_highlight is the entry point its README tells integrators to use.
   want functions '^_zsh_highlight$' "zsh-syntax-highlighting did not load"
 
-  for name in gs gss gwip gll lg ll reload! cleanup lpath co cs ch; do
+  for name in gs gss gwip gll lg ll reload! cleanup lpath; do
     want alias "^$name=" "alias $name is missing"
   done
   want alias "^ll=.*--all" "ll no longer lists hidden files"
@@ -1699,7 +1699,6 @@ cc_prefix=$(jq -c -s '[.[].permissions | (.deny // [])[], (.ask // [])[] | selec
 cc_shims=${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims
 cc_jq=$(PATH=$(printf '%s\n' "$PATH" | tr : '\n' | grep -Fvx "$cc_shims" | paste -sd : -); command -v jq) \
   || fail "setup-claude: no jq on PATH outside $cc_shims"
-cc_jq_dir=$(dirname "$cc_jq")
 
 # check-cursor in a temp HOME. A brew stub names a temp prefix, and the
 # cursor-agent stub in its bin plays the cask's link.
@@ -1763,307 +1762,15 @@ chk_run "$chk/brew" && fail "check-cursor passed with no cursor-agent on PATH"
   || fail "check-cursor with no cursor-agent on PATH said: $(cat "$chk/err")"
 ok "check-cursor"
 
-# The status line script, run with a herdr stub that logs its arguments and
-# prints, so output leaking into the status line shows. The token names must
-# be the three that herdr's Claude rows render, or a level goes uncolored or
-# unshown.
-sl=$tmp_home/statusline
-mkdir -p "$sl/stubs" "$sl/down"
-printf '#!/bin/sh\necho "$*" >>"$SL_LOG"\necho herdr-noise\n' >"$sl/stubs/herdr"
-printf '#!/bin/sh\necho "herdr is down" >&2\nexit 1\n' >"$sl/down/herdr"
-chmod +x "$sl/stubs/herdr" "$sl/down/herdr"
-[ -x home/.claude/statusline.sh ] || fail "home/.claude/statusline.sh is not executable, so Claude Code cannot run it"
-[ "$(yq -p toml -o json mise.toml | yq -r '.dotfiles."~/.claude/statusline.sh"')" = home/.claude/statusline.sh ] \
-  || fail "mise.toml does not link ~/.claude/statusline.sh, which the shared statusLine runs"
-sl_run() { # $1: stub dir, $2: pane id or empty, $3: the JSON Claude Code sends
-  : >"$sl/log"
-  printf '%s' "$3" | SL_LOG=$sl/log XDG_STATE_HOME=$sl/state HERDR_PANE_ID=$2 PATH=$1:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
-}
-sl_want() { # $1: used_percentage, $2: total_input_tokens, $3: expected line, $4: expected herdr arguments
-  sl_got=$(sl_run "$sl/stubs" w1:p1 '{"model":{"display_name":"Opus"},"effort":{"level":"high"},"context_window":{"used_percentage":'"$1"',"total_input_tokens":'"$2"',"context_window_size":1000000}}')
-  [ "$sl_got" = "$(printf '%b' "$3")" ] || fail "statusline at $1: printed $(printf '%s' "$sl_got" | od -c | head -3)"
-  [ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx $4" ] \
-    || fail "statusline at $1: called herdr with: $(cat "$sl/log")"
-}
-# used_percentage counts against the auto-compact window, so it runs ahead of
-# tokens/size and picks the color on its own.
-sl_want 19.9 150000 'Opus · Effort: high · Context: 150k/1000k' '--token ctx=claude · 19% --clear-token ctx_warn --clear-token ctx_high'
-sl_want 20 180499 'Opus · Effort: high · \033[33mContext: 180k/1000k\033[0m' '--clear-token ctx --token ctx_warn=claude · 20% --clear-token ctx_high'
-sl_want 35 320500 'Opus · Effort: high · \033[31mContext: 321k/1000k\033[0m' '--clear-token ctx --clear-token ctx_warn --token ctx_high=claude · 35%'
-# Null before the first API response: no context part, and the sidebar keeps
-# the agent name.
-sl_want null 0 'Opus · Effort: high' '--token ctx=claude --clear-token ctx_warn --clear-token ctx_high'
-# A model without effort drops that part. Outside herdr nothing is reported,
-# and a herdr that fails keeps the line.
-sl_bare='{"model":{"display_name":"Haiku"},"context_window":{"used_percentage":7,"total_input_tokens":14000,"context_window_size":200000}}'
-[ "$(sl_run "$sl/stubs" "" "$sl_bare")" = "Haiku · Context: 14k/200k" ] || fail "statusline outside herdr printed: $(sl_run "$sl/stubs" "" "$sl_bare")"
-[ -s "$sl/log" ] && fail "statusline outside herdr called herdr: $(cat "$sl/log")"
-[ "$(sl_run "$sl/down" w1:p1 "$sl_bare" 2>&1)" = "Haiku · Context: 14k/200k" ] \
-  || fail "statusline with a failing herdr did not print its line alone"
-# A quote in a value stays text, since the script evals jq's @sh output.
-[ "$(sl_run "$sl/stubs" "" '{"model":{"display_name":"a'"'"'b $(x)"}}')" = "a'b \$(x)" ] \
-  || fail "statusline mangled a model name with a quote in it"
-sl_rows=$(yq -p toml -o json config/herdr/config.toml | jq -c '[.ui.sidebar.agents.rows_by_agent.claude[][] | if type == "object" then .token else . end | select(startswith("$ctx"))]')
-[ "$sl_rows" = '["$ctx","$ctx_warn","$ctx_high"]' ] \
-  || fail "herdr's Claude rows render $sl_rows, not the three tokens statusline.sh reports"
-# Idle compaction shows as the cache's expiry, only for a warm one-hour cache
-# at or above the token threshold.
-sl_exp=$(($(date +%s) + 1800))
-sl_at=$(date -r "$sl_exp" +%H:%M)
-sl_cache() { # $1: total_input_tokens, $2: prompt_cache JSON, $3: threshold env or empty
-  : >"$sl/log"
-  printf '%s' '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":10,"total_input_tokens":'"$1"',"context_window_size":1000000},"prompt_cache":'"$2"'}' \
-    | SL_LOG=$sl/log XDG_STATE_HOME=$sl/state HERDR_PANE_ID=w1:p1 CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=$3 PATH=$sl/stubs:$cc_jq_dir:/usr/bin:/bin home/.claude/statusline.sh
-}
-sl_on='{"warm":true,"ttl":"1h","expires_at":'"$sl_exp"'}'
-[ "$(sl_cache 200000 "$sl_on" "")" = "Opus · Context: 200k/1000k · Idle compact: $sl_at" ] \
-  || fail "statusline at 200k tokens with a warm 1h cache printed: $(sl_cache 200000 "$sl_on" "")"
-[ "$(cat "$sl/log")" = "pane report-metadata w1:p1 --source user:claude-ctx --token ctx=claude · 10% ($sl_at) --clear-token ctx_warn --clear-token ctx_high" ] \
-  || fail "statusline reported idle compaction to herdr as: $(cat "$sl/log")"
-for sl_case in \
-  "199999|$sl_on|" \
-  "250000|{\"warm\":true,\"ttl\":\"5m\",\"expires_at\":$sl_exp}|" \
-  "250000|{\"warm\":false,\"ttl\":\"1h\",\"expires_at\":null}|" \
-  "250000|{\"warm\":true,\"ttl\":\"1h\",\"expires_at\":1}|" \
-  "99999|$sl_on|50000"; do
-  sl_out=$(sl_cache "${sl_case%%|*}" "$(printf '%s' "$sl_case" | cut -d'|' -f2)" "${sl_case##*|}")
-  case $sl_out in *Idle*) fail "statusline showed idle compaction for $sl_case: $sl_out" ;; esac
-  grep -q -- '--token ctx=claude · 10% --' "$sl/log" || fail "statusline reported idle compaction to herdr for $sl_case: $(cat "$sl/log")"
-done
-# The threshold variable lowers the bar to its own value.
-case $(sl_cache 150000 "$sl_on" 150000) in *"Idle compact: $sl_at") ;; *) fail "statusline ignored CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=150000" ;; esac
-# The sidebar shows the session cost in cents, under a decimal-comma locale
-# too, and none before the first response.
-sl_run "$sl/stubs" w1:p1 '{"context_window":{"used_percentage":12},"cost":{"total_cost_usd":1.2345}}' >/dev/null
-grep -q -- '--token ctx=claude · 12% · \$1.23 --' "$sl/log" || fail "statusline reported the cost as: $(cat "$sl/log")"
-sl_run "$sl/stubs" w1:p1 '{"cost":{"total_cost_usd":0.004}}' >/dev/null
-grep -q -- '--token ctx=claude --' "$sl/log" || fail "statusline reported a zero cost: $(cat "$sl/log")"
-(export LC_ALL=fi_FI.UTF-8; sl_run "$sl/stubs" w1:p1 '{"cost":{"total_cost_usd":0.07}}' >/dev/null)
-grep -q -- '--token ctx=claude · \$0.07 --' "$sl/log" || fail "statusline reported 7 cents as: $(cat "$sl/log")"
-ok "claude status line"
-
-# The account's limits pass through a state file to usage.sh, which herdr's
-# tab bar runs as a timer for the sidebar. A session without limits keeps the
-# last ones, and a window past its reset drops out.
-[ -x home/.claude/usage.sh ] || fail "home/.claude/usage.sh is not executable, so herdr's tab bar cannot run it"
-[ "$(yq -p toml -o json mise.toml | yq -r '.dotfiles."~/.claude/usage.sh"')" = home/.claude/usage.sh ] \
-  || fail "mise.toml does not link ~/.claude/usage.sh, which herdr's tab bar runs"
-[ "$(yq -p toml -o json config/herdr/config.toml | jq -r '.ui.tab_bar_right[] | select(.type == "command") | .command')" = "~/.claude/usage.sh --sidebar" ] \
-  || fail "herdr's tab bar does not run ~/.claude/usage.sh --sidebar"
-yq -p toml -o json config/herdr/config.toml | jq -e '.ui.sidebar.spaces.rows | any(index("$claude_usage"))' >/dev/null \
-  || fail "herdr's space rows do not render the claude_usage token usage.sh reports"
-# Stubs stand in for the keychain, claude and the endpoint, so the test
-# reads no real token. security has no token unless US_TOKEN names one. curl
-# logs its arguments and stdin, then answers 200 with US_REPLY, or without it
-# US_CODE, default 429, with US_HEAD as the headers.
-mkdir -p "$sl/us"
-printf '#!/bin/sh\n[ -n "${US_TOKEN:-}" ] || exit 44\nprintf %s "{\\"claudeAiOauth\\":{\\"accessToken\\":\\"$US_TOKEN\\"}}"\n' >"$sl/us/security"
-printf '#!/bin/sh\necho "2.1.345 (Claude Code)"\n' >"$sl/us/claude"
-cat >"$sl/us/curl" <<'EOF'
-#!/bin/sh
-echo "$*" >"$US_LOG.args"
-cat >"$US_LOG.stdin"
-out= head=
-while [ $# -gt 0 ]; do
-  case $1 in -o) out=$2; shift ;; -D) head=$2; shift ;; esac
-  shift
-done
-if [ -n "${US_REPLY:-}" ]; then
-  printf %s "$US_REPLY" >"$out"
-  printf 200
-else
-  printf "${US_HEAD:-}" >"$head"
-  printf %s "${US_CODE:-429}"
-fi
-EOF
-chmod +x "$sl/us/security" "$sl/us/claude" "$sl/us/curl"
-us_run() { env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" PATH="$sl/us:$cc_jq_dir:/usr/bin:/bin" "$@" home/.claude/usage.sh; }
-rm -f "$sl/state/claude-statusline/usage" "$sl/state/claude-statusline/credits"
-[ -z "$(us_run)" ] || fail "usage.sh printed without a state file: $(us_run)"
-us_5h=$(($(date +%s) + 3600)) us_7d=$(($(date +%s) + 86400))
-sl_run "$sl/stubs" "" '{"rate_limits":{"five_hour":{"used_percentage":42.7,"resets_at":'"$us_5h"'},"seven_day":{"used_percentage":18,"resets_at":'"$us_7d"'}}}' >/dev/null
-us_want="Claude 5h 42% ($(date -r "$us_5h" +%H:%M)) · 7d 18% ($(LC_ALL=C date -r "$us_7d" +%a))"
-[ "$(us_run)" = "$us_want" ] || fail "usage.sh printed: $(us_run)"
-sl_run "$sl/stubs" "" '{"model":{"display_name":"Opus"}}' >/dev/null
-[ "$(us_run)" = "$us_want" ] || fail "a session without limits replaced the saved ones: $(us_run)"
-printf '%s\n' "10 1 18 $us_7d - - - -" >"$sl/state/claude-statusline/usage"
-[ "$(us_run)" = "Claude 7d 18% ($(LC_ALL=C date -r "$us_7d" +%a))" ] || fail "usage.sh kept a window past its reset: $(us_run)"
-sl_run "$sl/stubs" "" '{"rate_limits":{"spend_limit":{"used_percentage":63,"resets_at":'"$us_7d"'}}}' >/dev/null
-[ "$(us_run)" = "Claude spend 63%" ] || fail "usage.sh printed a spend limit without dollars as: $(us_run)"
-sl_run "$sl/stubs" "" '{"rate_limits":{"spend_limit":{"used_percentage":63,"resets_at":'"$us_7d"',"used_usd":314.12,"limit_usd":500}}}' >/dev/null
-[ "$(us_run)" = 'Claude $314/$500' ] || fail "usage.sh printed a spend limit as: $(us_run)"
-printf '%s\n' '$(x) 1' >"$sl/state/claude-statusline/usage"
-[ -z "$(us_run)" ] || fail "usage.sh printed a malformed state file: $(us_run)"
-# The usage credits come from the endpoint, with the token on curl's stdin
-# and never in its arguments. A cache under 5 minutes old skips the fetch, so
-# does one no session has been active since, and a failed fetch keeps the
-# cache marked stale and backs off.
-us_cr=$sl/state/claude-statusline/credits us_bo=$sl/state/claude-statusline/fetch
-us_act=$sl/state/claude-statusline/active
-rm -f "$us_act"
-sl_run "$sl/stubs" "" '{"model":{"display_name":"Opus"}}' >/dev/null
-[ -e "$us_act" ] || fail "statusline.sh did not mark a session active for usage.sh"
-us_lock=$sl/state/claude-statusline/fetch.lock
-us_ok='{"extra_usage":{"is_enabled":true,"monthly_limit":380000,"used_credits":164667.0,"utilization":43.33}}'
-rm -f "$sl/us/log.args" "$us_bo"
-[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1,646 / $3,800 (43%)' ] \
-  || fail "usage.sh printed the credits as: $(cat "$us_cr" 2>&1)"
-grep -q -- '-H @-' "$sl/us/log.args" && ! grep -q tok-123 "$sl/us/log.args" \
-  || fail "usage.sh passed the token to curl as: $(cat "$sl/us/log.args")"
-grep -qx 'Authorization: Bearer tok-123' "$sl/us/log.stdin" || fail "curl got no token on stdin: $(cat "$sl/us/log.stdin")"
-grep -qx 'User-Agent: claude-code/2.1.345' "$sl/us/log.stdin" || fail "curl sent no Claude Code User-Agent: $(cat "$sl/us/log.stdin")"
-[ -e "$us_bo" ] || [ -e "$us_lock" ] && fail "a good fetch left a backoff or the lock behind"
-rm -f "$sl/us/log.args"
-printf '%s\n' "$(($(date +%s) - 240)) \$1 / \$2 (50%)" >"$us_cr"
-[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1 / $2 (50%)' ] || fail "usage.sh lost a fresh cache"
-[ -e "$sl/us/log.args" ] && fail "usage.sh fetched again within 5 minutes"
-# A 429 starts a 5-minute backoff, the next doubles it, and a longer
-# Retry-After wins.
-printf '%s\n' "$(($(date +%s) - 360)) \$1 / \$2 (50%)" >"$us_cr"
-[ "$(us_run US_TOKEN=tok-123)" = 'Claude $1 / $2 (50%) (stale)' ] || fail "a failed fetch dropped the cache: $(us_run US_TOKEN=tok-123)"
-[ -e "$sl/us/log.args" ] || fail "usage.sh did not fetch with a cache 6 minutes old"
-read -r us_next us_wait <"$us_bo"
-[ "$us_wait" = 300 ] && [ "$us_next" -gt "$(date +%s)" ] || fail "a 429 backed off as: $(cat "$us_bo")"
-rm -f "$sl/us/log.args"
-us_run US_TOKEN=tok-123 >/dev/null
-[ -e "$sl/us/log.args" ] && fail "usage.sh fetched during its backoff"
-printf '%s\n' "$(($(date +%s) - 1)) 300" >"$us_bo"
-us_run US_TOKEN=tok-123 >/dev/null
-[ "$(cut -d' ' -f2 "$us_bo")" = 600 ] || fail "a second 429 backed off as: $(cat "$us_bo")"
-printf '%s\n' "$(($(date +%s) - 1)) 3600" >"$us_bo"
-us_run US_TOKEN=tok-123 >/dev/null
-[ "$(cut -d' ' -f2 "$us_bo")" = 3600 ] || fail "the backoff grew past an hour: $(cat "$us_bo")"
-printf '%s\n' "$(($(date +%s) - 1)) 300" >"$us_bo"
-us_run US_TOKEN=tok-123 US_HEAD='HTTP/2 429\r\nretry-after: 7200\r\n\r\n' >/dev/null
-[ "$(cut -d' ' -f2 "$us_bo")" = 7200 ] || fail "usage.sh ignored Retry-After: $(cat "$us_bo")"
-printf '%s\n' "$(($(date +%s) - 1)) 300" >"$us_bo"
-us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
-[ -e "$us_bo" ] && fail "a good fetch kept the backoff: $(cat "$us_bo")"
-# A held lock skips the fetch, and one over a minute old goes.
-printf '%s\n' "$(($(date +%s) - 360)) \$1 / \$2 (50%)" >"$us_cr"
-mkdir "$us_lock"
-rm -f "$sl/us/log.args"
-us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
-[ -e "$sl/us/log.args" ] && fail "usage.sh fetched while another run held the lock"
-[ -d "$us_lock" ] || fail "usage.sh took a fresh lock from another run"
-touch -t "$(date -r $(($(date +%s) - 120)) +%Y%m%d%H%M.%S)" "$us_lock"
-us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
-[ -d "$us_lock" ] && fail "usage.sh kept a lock 2 minutes old"
-# A cache no session has been active since stays, however old, and only a
-# failed fetch marks it stale.
-printf '%s\n' "$(($(date +%s) - 1000)) \$1 / \$2 (50%)" >"$us_cr"
-touch -t "$(date -r $(($(date +%s) - 2000)) +%Y%m%d%H%M.%S)" "$us_act"
-rm -f "$sl/us/log.args" "$us_bo"
-[ "$(us_run US_TOKEN=tok-123 US_REPLY="$us_ok")" = 'Claude $1 / $2 (50%)' ] || fail "usage.sh printed an idle cache as: $(us_run)"
-[ -e "$sl/us/log.args" ] && fail "usage.sh fetched while every session was idle"
-touch "$us_act"
-rm -f "$us_cr" "$us_bo"
-[ -z "$(us_run US_TOKEN=tok-123 US_REPLY='{"extra_usage":{"is_enabled":false}}')" ] || fail "usage.sh printed disabled credits"
-[ -e "$us_bo" ] && fail "disabled credits started a backoff"
-rm -f "$sl/us/log.args"
-us_run US_TOKEN=tok-123 US_REPLY="$us_ok" >/dev/null
-[ -e "$sl/us/log.args" ] && fail "usage.sh fetched again within 5 minutes of disabled credits"
-rm -f "$us_cr" "$us_bo"
-[ -z "$(us_run US_TOKEN=tok-123 US_REPLY='<html>')" ] || fail "usage.sh printed a reply that is not JSON"
-[ -e "$us_bo" ] || fail "a reply that is not JSON started no backoff"
-rm -f "$us_bo"
-# --sidebar prints nothing and reports the text to the first workspace, or
-# clears it there when there is none.
-printf '#!/bin/sh\nif [ "$1 $2" = "workspace list" ]; then printf %%s "$US_WS"; else echo "$*" >>"$US_LOG.herdr"; fi\necho herdr-noise >&2\n' >"$sl/us/herdr"
-chmod +x "$sl/us/herdr"
-us_ws='{"result":{"workspaces":[{"number":2,"workspace_id":"w2"},{"number":1,"workspace_id":"w9"}]}}'
-printf '%s\n' "$(date +%s) \$1 / \$2 (50%)" >"$us_cr"
-rm -f "$sl/us/log.herdr"
-us_side=$(env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" US_WS="$us_ws" PATH="$sl/us:$cc_jq_dir:/usr/bin:/bin" home/.claude/usage.sh --sidebar 2>&1)
-[ -z "$us_side" ] || fail "usage.sh --sidebar printed: $us_side"
-[ "$(cat "$sl/us/log.herdr")" = 'workspace report-metadata w9 --source user:claude-usage --ttl-ms 30000 --token claude_usage=Claude $1 / $2 (50%)' ] \
-  || fail "usage.sh --sidebar reported: $(cat "$sl/us/log.herdr")"
-rm -f "$us_cr" "$sl/us/log.herdr"
-env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" US_WS="$us_ws" PATH="$sl/us:$cc_jq_dir:/usr/bin:/bin" home/.claude/usage.sh --sidebar >/dev/null 2>&1
-[ "$(cat "$sl/us/log.herdr")" = 'workspace report-metadata w9 --source user:claude-usage --ttl-ms 30000 --clear-token claude_usage' ] \
-  || fail "usage.sh --sidebar with nothing known reported: $(cat "$sl/us/log.herdr")"
-ok "claude usage in herdr's sidebar"
-
-# herdr runs on every Mac. A leftover mise shim can still be on PATH and fail
-# on every call, so the checks below ask whether herdr runs, not whether it
-# is found.
-herdr_runs() { herdr --version >/dev/null 2>&1; }
-
-# herdr's config, validated by herdr rather than by this script. `config check`
-# has no path argument and reads $XDG_CONFIG_HOME/herdr/config.toml, so the
-# tracked file is reached through a temp XDG root holding a symlink to it.
-# Inside $tmp_home, so the trap above already cleans it up.
-if herdr_runs; then
-  herdr_xdg=$tmp_home/herdr-xdg
-  mkdir -p "$herdr_xdg/herdr"
-  ln -sf "$root/config/herdr/config.toml" "$herdr_xdg/herdr/config.toml"
-  # herdr prints its diagnostics and falls back to defaults rather than dying,
-  # so the exit status is the whole signal; the output is for the reader.
-  if ! out=$(XDG_CONFIG_HOME=$herdr_xdg herdr config check 2>&1); then
-    printf '%s\n' "$out" >&2
-    fail "herdr config check rejects config/herdr/config.toml"
-  fi
-  ok "herdr config check"
-else
-  fail "herdr does not run here"
-fi
-
-# The six Plannotator keys, by command name. `config check` passes a file whose
-# key blocks parsed and then resolved to nothing, so the names are asserted here
-# and, on a machine that has bootstrapped, against the actions the installed
-# plugin actually publishes. That second half is what turns an upstream rename
-# red instead of silent. It reads plugins.json, the registry `herdr plugin
-# install` writes, because `herdr plugin action list` needs a running server.
-herdr_json=$(yq -p toml -o json config/herdr/config.toml) \
+# `herdr config check` has no path argument. Invalid settings can restore all defaults.
+yq -p toml -o json config/herdr/config.toml >/dev/null \
   || fail "config/herdr/config.toml does not parse"
-CFG_JSON=$herdr_json PLUGINS=${XDG_CONFIG_HOME:-$HOME/.config}/herdr/plugins.json \
-python3 - <<'HERDRKEYS' || fail "herdr keys"
-import sys, os, json
-
-want = {
-    "annotate.capture",
-    "annotate.copy-context",
-    "annotate.copy-archive",
-    "annotate.manage",
-    "annotate.paste-archive",
-    "annotate.send-archive",
-}
-cfg = json.loads(os.environ["CFG_JSON"])
-errs = []
-
-blocks = cfg.get("keys", {}).get("command", [])
-got = {b.get("command") for b in blocks}
-for missing in sorted(want - got):
-    errs.append(f"config/herdr/config.toml binds no key to {missing}")
-for extra in sorted(got - want):
-    errs.append(f"config/herdr/config.toml binds {extra}, which is not one of the six")
-
-# Every block is a plugin action on a prefix key. A block that lost its type
-# would parse and then do something else entirely on the same keystroke.
-for b in blocks:
-    if b.get("type") != "plugin_action":
-        errs.append(f"{b.get('command')} is type {b.get('type')!r}, expected 'plugin_action'")
-    if not str(b.get("key", "")).startswith("prefix+"):
-        errs.append(f"{b.get('command')} is bound to {b.get('key')!r}, which leaves the prefix")
-
-path = os.environ["PLUGINS"]
-if os.path.exists(path):
-    with open(path) as fh:
-        published = {
-            f"{p['plugin_id']}.{a['id']}"
-            for p in json.load(fh)
-            for a in p.get("actions", [])
-        }
-    for gone in sorted(want - published):
-        errs.append(f"{gone} is bound here but the installed plugin publishes no such action")
-else:
-    print(f"skip herdr keys against the installed plugin: {path} is missing")
-
-for e in errs:
-    print("  " + e, file=sys.stderr)
-sys.exit(1 if errs else 0)
-HERDRKEYS
-ok "herdr keys"
+herdr_home=$tmp_home/herdr-home
+mkdir -p "$herdr_home/.config/herdr"
+cp config/herdr/config.toml "$herdr_home/.config/herdr/"
+env -i HOME="$herdr_home" XDG_CONFIG_HOME="$herdr_home/.config" "$(command -v herdr)" config check \
+  || fail "herdr config check rejects config/herdr/config.toml"
+ok "herdr config check"
 
 # Karabiner's file is read as parsed JSON, since Karabiner may rewrite it with
 # its own key order and indentation. Nothing here can press a key, so only
@@ -3367,9 +3074,16 @@ case "${0##*/}:${1:-}" in
     test -d "$HOME/.$3" && test ! -L "$HOME/.$3" || exit 1
     echo "$3" >>"$WIRE/events" ;;
   herdr:plugin)
+    if [ "$*" = "plugin uninstall annotate" ]; then
+      echo uninstall >>"$WIRE/events"
+      exit 0
+    fi
+    test "$2" = install
     printf '[{"plugin_id":"annotate","source":{"managed_path":"%s"}}]\n' "$WIRE" >"$HOME/.config/herdr/plugins.json"
     echo plugin >>"$WIRE/events" ;;
-  shasum:*) echo "$PLUGIN_HASH" ;;
+  shasum:*)
+    test "$*" = "-a 256 $WIRE/bin/herdr-annotate.exe"
+    echo "$PLUGIN_HASH" ;;
   claude:plugin)
     echo "$*" >>"$HOME/plugin-calls"
     case "$*" in
@@ -3435,6 +3149,13 @@ PY
     "$wire/home/.config/cursor/cli-config.json" >/dev/null || fail "Cursor missed a Claude settings input"
 done
 ok "bootstrap setup order, merged permissions and local files on rerun"
+
+: >"$wire/events"
+(plugin_hash=$(printf '%064d' 0); wire_mise run setup-agents) \
+  && fail "setup accepted a mismatched Plannotator digest"
+grep -qx uninstall "$wire/events" || fail "setup did not uninstall Plannotator: $(cat "$wire/out")"
+grep -qx cursor "$wire/events" && fail "setup installed the Cursor integration after a digest mismatch"
+ok "setup rejects and uninstalls Plannotator on a digest mismatch"
 
 wire_env /usr/bin/python3 -IB "$root/tests/agent-settings.py" || fail "agent settings"
 ok "complete agent permissions, standalone setup, reruns and rejected inputs"

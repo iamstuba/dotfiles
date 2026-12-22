@@ -103,10 +103,6 @@ _Avoid_: CLAUDE.md, rules file, system prompt
 `mise run setup-claude` validates `home/.claude/settings.shared.json` and `home/.claude/settings.work.json` before merging both into `~/.claude/settings.json`. Then `mise run setup-cursor` checks that the merged denies include both fragments. It adds applicable user and managed denies to `~/.config/cursor/cli-config.json`. Claude Code keeps its asks. Both files stay untracked and keep local permissions.
 _Avoid_: settings template, base settings, tracked settings
 
-**Status line**:
-`home/.claude/statusline.sh`, which Claude Code runs after each message. It prints the model, the effort level and the tokens in context against the window. Inside herdr it reports the context percentage as a pane token that herdr's agent sidebar shows beside each Claude session. While idle compaction applies, both show the clock time it runs at. The sidebar also shows the session's estimated cost. The account's rate limits go to a state file instead. `home/.claude/usage.sh` reports them once, under herdr's first space in the sidebar, with the account's monthly usage credits, which it fetches from the endpoint `/usage` calls, only after a session has been active since the last fetch.
-_Avoid_: status bar, bottom bar, footer
-
 **Agent multiplexer**:
 The terminal layer that owns the panes coding agents run in and reports whether each is working, idle or blocked. Blocked means the agent waits on the user, such as at a permission prompt. herdr, on every Mac. Does not queue work or restart agents.
 _Avoid_: orchestrator, harness, agent manager

@@ -278,8 +278,6 @@ run = """
   }
   check_link AGENTS.md home/.agents/AGENTS.md
   check_link .claude/CLAUDE.md home/.agents/AGENTS.md
-  check_link .claude/statusline.sh home/.claude/statusline.sh
-  check_link .claude/usage.sh home/.claude/usage.sh
   check_link .cursor/mcp.json home/.cursor/mcp.json
   check_link .config/herdr/config.toml config/herdr/config.toml
   exit "$failed"
