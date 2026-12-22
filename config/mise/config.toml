@@ -106,14 +106,18 @@ run = """
 """
 
 [tasks."update:tools"]
-depends_post = ["ca:refresh"]
-description = "Update mise itself and every tool mise installs, then list outdated herdr integrations."
+description = "Update mise and its global tools, then list outdated herdr integrations."
 run = """
-  mise self-update -y
-  # It runs after the self-update, so the completion matches the new mise.
-  mise run setup-completions
-  mise upgrade
-  herdr integration status --outdated-only
+  failed=0
+  mise self-update -y &&
+    mise run setup-completions &&
+    mise upgrade --global &&
+    herdr integration status --outdated-only || failed=1
+
+  # A partial upgrade can install a JDK. Run from home even on failure.
+  # `depends_post` can select the caller's project task instead.
+  mise run ca:refresh || failed=1
+  exit "$failed"
 """
 
 [tasks.setup-completions]

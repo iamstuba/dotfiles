@@ -63,12 +63,15 @@ Extra GitHub accounts
 mise run update:all
 ```
 
-Run `mise upgrade --dry-run` and `bin/brew-packages upgrade --dry-run`
-first on a new Mac. `update:all` runs these tasks in order:
+On a new Mac, preview the upgrades in the clone with `mise upgrade --global --dry-run`
+and `bin/brew-packages upgrade --dry-run`. If a project defines its own
+`update:all`, use `mise -C "$HOME" run update:all` to select the global task.
+
+`update:all` runs these tasks in order:
 
 1. `update:dotfiles` fast-forwards this repo on `main`.
-2. `update:tools` updates mise and its tools, lists outdated herdr integrations and runs `ca:refresh`.
-3. `update:apps` upgrades Homebrew packages, including hand installs.
+2. `update:tools` updates mise, refreshes its zsh completion, upgrades global tools, lists outdated herdr integrations and runs `ca:refresh`.
+3. `update:apps` upgrades packages in `Brewfile` and other installed Homebrew packages, including hand installs.
 4. `update:plugins` updates Neovim plugins.
 5. `update:unslop` refreshes the shared writing rules and prints the diff.
 6. Every global `post-update:*` task runs, including tasks in `~/.config/mise/conf.d`.
@@ -78,9 +81,10 @@ exits non-zero and names each task that failed. A failed `update:dotfiles` is
 the exception and stops it at once, because `update:plugins` and
 `update:unslop` write tracked files and must not write onto a stale checkout.
 
-A tool set to `latest` stays on the version it first installed. Bootstrap and
-`mise install` keep that version, even one a repo's pin installed, and only
-`update:tools` moves it.
+Routine updates leave project pins and lockfiles alone. Run `mise upgrade`
+in a project to upgrade its tools. A pull changes files behind existing
+links. Run `mise bootstrap` in the clone to add links, apply macOS defaults
+or merge agent settings. See [Rerunning](#rerunning) before doing so.
 
 After a CA rotation, run `mise run ca:refresh`. It exports the System keychain's CAs and
 updates every mise JDK, including project versions. If an import fails,

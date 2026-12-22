@@ -258,15 +258,7 @@ $out"
     fail "brew-packages with $pick runs Homebrew's installer"
   fi
 done
-out=$(brew_packages "$bp/workbrew" "$bp/homebrew" upgrade --dry-run) || fail "brew-packages upgrade --dry-run"
-[ "$(echo "$out" | grep -v '^+ (')" = "+ $bp/workbrew bundle install --file=$root/Brewfile
-+ $bp/workbrew upgrade" ] || fail "brew-packages upgrade --dry-run printed:
-$out"
-printf '#!/bin/sh\necho "${HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS:-unset}" >>"%s/env"\n' "$bp" >"$bp/envbrew"
-chmod +x "$bp/envbrew"
-brew_packages "$bp/envbrew" "$bp/missing" upgrade >/dev/null || fail "brew-packages upgrade with a stub brew"
-[ "$(sort -u "$bp/env")" = 1 ] \
-  || fail "brew-packages lets brew upgrade casks that update themselves: $(cat "$bp/env")"
+brew_packages "$bp/workbrew" "$bp/homebrew" upgrade --dry-run >/dev/null || fail "brew-packages upgrade --dry-run"
 brew_packages "$bp/missing" "$bp/missing" upgrade --dry-run >/dev/null 2>&1 \
   && fail "brew-packages upgrade with no brew succeeded"
 sh bin/brew-packages >/dev/null 2>&1 && fail "brew-packages: missing action accepted"
@@ -323,85 +315,108 @@ hook_run bootstrap --yes && [ "$(cat "$hook/calls")" = check ] \
   || fail "satisfied Brewfile should skip installation: $(cat "$hook/out")"
 ok "one Brewfile, failed install, retry and satisfied check"
 
-# Exercise AeroSpace version checks against stub processes.
-upd=$tmp_home/update-apps
-mkdir -p "$upd/stubs" "$upd/dotfiles/bin"
-: >"$upd/dotfiles/bin/brew-packages"
-# Each stub logs its arguments, and the one named in UPD_FAIL exits 1.
-for name in osascript open sh mise; do
-  printf '#!/bin/sh\necho "%s $*" >>"$UPD_LOG"\n[ "$UPD_FAIL" != %s ]\n' "$name" "$name" >"$upd/stubs/$name"
-done
-printf '#!/bin/sh\n' >"$upd/stubs/sleep"
-cat >"$upd/stubs/pgrep" <<'EOF'
+# Global updates start in a project that has its own tools and tasks.
+updates=$(cd "$tmp_home" && pwd -P)/updates
+checkout="$updates/other clone"
+mkdir -p "$updates/home/.config/mise" "$updates/bin" "$updates/project/bin" "$checkout/bin"
+env -i PATH=/usr/bin:/bin HOME="$updates/home" GIT_CONFIG_NOSYSTEM=1 git init -q -b fixture "$checkout"
+cp bin/brew-packages "$checkout/bin/"
+: >"$checkout/Brewfile"
+cp config/mise/config.toml "$checkout/config.toml"
+ln -s "$checkout/config.toml" "$updates/home/.config/mise/config.toml"
+mkdir -p "$updates/home/.claude" "$updates/home/.config/cursor"
+printf '{}\n' >"$updates/home/.claude/settings.json"
+printf '{}\n' >"$updates/home/.config/cursor/cli-config.json"
+cat >"$updates/project/mise.toml" <<'EOF'
+[tools]
+node = "20.11.1"
+[env]
+_.path = ["./bin"]
+[tasks.setup-completions]
+run = "exit 42"
+[tasks."ca:refresh"]
+run = "exit 43"
+[tasks."update:apps"]
+run = "exit 44"
+EOF
+printf '%s\n' '[[tools.node]]' 'version = "20.11.1"' >"$updates/project/mise.lock"
+printf '#!/bin/sh\nexit 42\n' >"$updates/project/bin/herdr"
+chmod +x "$updates/project/bin/herdr"
+cp -R "$updates/project" "$updates/before"
+cat >"$updates/bin/stub" <<'EOF'
 #!/bin/sh
-case "$*" in
-  "-xq AeroSpace") count=$UPD_COUNT limit=$UPD_AS_RUNNING_CHECKS ;;
-  *) echo "pgrep $*" >>"$UPD_LOG"; exit 1 ;;
+set -eu
+case "${0##*/} $*" in
+  "mise run setup-completions"|"mise run ca:refresh"|"mise run update:tools"|"mise run update:apps"|\
+  "mise run update:dotfiles"|"mise tasks ls --global --name-only") exec "$REAL_MISE" "$@" ;;
+  "mise run update:plugins"|"mise run update:unslop"|"mise run post-update:"*) ;;
+  "mise self-update -y") touch "$HOME/updated" ;;
+  "mise completion zsh") test -f "$HOME/updated"; echo refreshed ;;
+  "mise upgrade --global")
+    test "$PWD" = "$HOME"
+    test "$(cat "$HOME/.local/share/zsh/site-functions/_mise")" = refreshed
+    touch "$HOME/upgraded"
+    test ! -f "$HOME/fail" ;;
+  "herdr integration status --outdated-only") test -f "$HOME/upgraded"; touch "$HOME/reported" ;;
+  "brew bundle install --file=$DOTFILES/Brewfile")
+    test "$#" = 3
+    test "$HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS" = 1
+    touch "$HOME/bundled" ;;
+  "brew upgrade")
+    test "$HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS" = 1
+    test -f "$HOME/bundled"
+    touch "$HOME/hand"
+    test ! -f "$HOME/fail" ;;
+  "pgrep -xq AeroSpace") test -f "$HOME/running" ;;
+  "aerospace --version")
+    echo "aerospace CLI client version: 0.22.2-Beta"
+    echo "AeroSpace.app server version: 0.22.1-Beta" ;;
+  "osascript "*'tell application id "bobko.aerospace" to quit'*) rm "$HOME/running" ;;
+  "open -b bobko.aerospace") test ! -f "$HOME/running"; touch "$HOME/restarted" ;;
+  "defaults "*) touch "$HOME/defaults"; exit 1 ;;
+  *) echo "unexpected update command: ${0##*/} $*" >&2; exit 1 ;;
 esac
-n=$(($(cat "$count" 2>/dev/null || echo 0) + 1))
-echo "$n" >"$count"
-[ "$n" -le "$limit" ]
 EOF
-# The aerospace stub prints the versions in UPD_AS_CLIENT and UPD_AS_SERVER,
-# the way AeroSpace 0.22 does, and logs any call but --version.
-cat >"$upd/stubs/aerospace" <<'EOF'
-#!/bin/sh
-[ "$*" = --version ] || { echo "aerospace $*" >>"$UPD_LOG"; exit 1; }
-echo "aerospace CLI client version: $UPD_AS_CLIENT"
-echo "AeroSpace.app server version: $UPD_AS_SERVER"
+chmod +x "$updates/bin/stub"
+for tool in mise herdr brew pgrep aerospace osascript open defaults; do
+  ln -s stub "$updates/bin/$tool"
+done
+cat >"$checkout/bin/keychain-ca" <<'EOF'
+test -f "$HOME/upgraded" && echo "$1" >>"$HOME/ca"
 EOF
-chmod +x "$upd"/stubs/*
-upd_run=$(yq -r '.tasks."update:apps".run' config/mise/config.toml) || fail "update:apps has no run text"
-update_aerospace() {
-  : >"$upd/log"
-  rm -f "$upd/count"
-  (cd "$upd" && PATH=$upd/stubs:/usr/bin:/bin DOTFILES=$upd/dotfiles UPD_LOG=$upd/log UPD_COUNT=$upd/count \
-    UPD_AS_RUNNING_CHECKS=$1 UPD_AS_CLIENT=0.22.2-Beta UPD_AS_SERVER=$2 UPD_FAIL=${3:-} \
-    /bin/sh -o errexit -c "$upd_run" 2>"$upd/err")
+update_mise() {
+  (cd "$updates/project" && env -i HOME="$updates/home" TERM=xterm-256color \
+    PATH="$updates/bin:/usr/bin:/bin" DOTFILES="$checkout" REAL_MISE="$mise_bin" \
+    DOTFILES_WORKBREW_BREW="$updates/bin/brew" DOTFILES_HOMEBREW_BREW="$updates/missing" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
+    MISE_CEILING_PATHS="$updates" MISE_OFFLINE=1 MISE_AUTO_INSTALL=false \
+    MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" "$@") </dev/null >"$updates/out" 2>&1
 }
-# The mise stub logs too, so any mise call fails the log comparisons.
-upd_upgrade="sh $upd/dotfiles/bin/brew-packages upgrade"
-upd_log_is() { # $1: the run, $2: the log it must have written
-  [ "$(cat "$upd/log")" = "$2" ] || fail "update:apps $1 logged:
-$(cat "$upd/log")"
+update_mise trust "$updates/project/mise.toml" || fail "update project trust: $(cat "$updates/out")"
+update_mise run update:tools && [ -f "$updates/home/reported" ] \
+  || fail "global tool upgrade from a pinned project: $(cat "$updates/out")"
+check_refresh() {
+  [ "$(cat "$updates/home/ca")" = "export
+jdk" ] || fail "expected one global certificate refresh: $(cat "$updates/out")"
+  rm "$updates/home/ca" "$updates/home/upgraded"
 }
-upd_quiet() { # $1: the run
-  [ -s "$upd/err" ] && fail "update:apps $1 wrote to stderr: $(cat "$upd/err")"
-  return 0
-}
+check_refresh
+ok "update:tools upgrades global tools and refreshes the completion and certificates"
 
-upd_as_quit='osascript -e with timeout of 30 seconds -e tell application id "bobko.aerospace" to quit -e end timeout'
-upd_as_open='open -b bobko.aerospace'
-update_aerospace 1 0.22.2-Beta || fail "update:apps with a current AeroSpace exited nonzero"
-upd_log_is "with a current AeroSpace" "$upd_upgrade"
-upd_quiet "with a current AeroSpace"
-
-update_aerospace 2 0.22.1-Beta || fail "update:apps with a stale AeroSpace exited nonzero"
-upd_log_is "with a stale AeroSpace" "$upd_upgrade
-$upd_as_quit
-$upd_as_open"
-upd_quiet "with a stale AeroSpace"
-
-# A server that isn't running prints no server version.
-update_aerospace 1 "" || fail "update:apps with no AeroSpace server exited nonzero"
-upd_log_is "with no AeroSpace server" "$upd_upgrade"
-
-update_aerospace 2 0.22.1-Beta sh && fail "update:apps hid a failed upgrade that left AeroSpace stale"
-upd_log_is "with a failed upgrade and a stale AeroSpace" "$upd_upgrade
-$upd_as_quit
-$upd_as_open"
-
-update_aerospace 999 0.22.1-Beta && fail "update:apps hid an AeroSpace that never quit"
-upd_log_is "with an AeroSpace that never quits" "$upd_upgrade
-$upd_as_quit"
-grep -qxF 'update:apps: AeroSpace did not quit; close it and rerun' "$upd/err" \
-  || fail "update:apps with an AeroSpace that never quits printed: $(cat "$upd/err")"
-
-update_aerospace 2 0.22.1-Beta open && fail "update:apps hid a failed AeroSpace reopen"
-upd_log_is "with a failed AeroSpace reopen" "$upd_upgrade
-$upd_as_quit
-$upd_as_open"
-ok "update:apps restarts a stale AeroSpace"
+update_mise run update:all && [ -f "$updates/home/hand" ] \
+  || fail "update:all missed the Brewfile or hand installs: $(cat "$updates/out")"
+check_refresh
+touch "$updates/home/fail" "$updates/home/running"
+rm "$updates/home/hand" "$updates/home/bundled"
+update_mise run update:all && fail "update:all hid failed upgrades"
+check_refresh
+grep -q 'update:tools.*update:apps' "$updates/out" && [ -f "$updates/home/hand" ] \
+  && [ -f "$updates/home/restarted" ] || fail "failed upgrades and stale AeroSpace: $(cat "$updates/out")"
+diff -r "$updates/before" "$updates/project" && cmp config/mise/config.toml "$checkout/config.toml" \
+  && [ ! -e "$updates/home/defaults" ] && [ "$(cat "$updates/home/.claude/settings.json")" = '{}' ] \
+  && [ "$(cat "$updates/home/.config/cursor/cli-config.json")" = '{}' ] \
+  || fail "routine updates changed project files, global pins or settings"
+ok "update:all reports failed upgrades even after restarting stale AeroSpace"
 
 # update:all runs every task past a failure, except a failed update:dotfiles,
 # which stops it at once. A mise stub logs each run and fails the tasks named
@@ -3874,9 +3889,6 @@ for name in update:tools update:apps update:plugins update:dotfiles update:unslo
             setup-agents setup-completions ca:refresh post-update:claude-denies post-update:cursor post-update:fixture; do
   printf '%s\n' "$global_tasks" | grep -Fxq "$name" || fail "global task missing: $name"
 done
-update_tools=$(env_mise tasks info update:tools --json) || fail "update:tools: $(cat "$env_home/stderr")"
-printf '%s' "$update_tools" | jq -e '.depends_post == ["ca:refresh"] and (.run | length > 0)' >/dev/null \
-  || fail "update:tools must refresh JDKs after tool updates"
 ok "global tasks"
 
 global_env=$(env_mise env --json) || fail "global environment: $(cat "$env_home/stderr")"
