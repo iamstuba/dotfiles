@@ -125,7 +125,7 @@ _Avoid_: feature, epic, milestone
 _Avoid_: trial, test run
 
 **Smoke test**:
-`tests/smoke.sh`, what `mise run check` runs. One probe for each thing it covers: the manifest, every tracked config, and every script. Most scripts run in dry-run mode. The installer and setup-git run for real in a temp HOME, against stubs for the commands that would reach GitHub, GitLab or the keychain. Extended by each area, never split.
+`tests/smoke.sh`, what `mise run check` runs. It checks the manifest and tracked configs. The installer, `setup-git`, agent setup and updates run in disposable homes with stubs for external commands. Connector checks are live checks. Each area extends the same file.
 _Avoid_: CI, test suite
 
 **Probe**:

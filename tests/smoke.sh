@@ -1,7 +1,6 @@
 #!/bin/sh
-# Smoke test: parses the manifest and runs every script, dry or, for the
-# installer and setup-git, for real against stubs. One file, extended by each
-# area, so `mise run check` stays one command.
+# `mise run check` uses dry runs and disposable homes with external commands
+# stubbed. Live connector checks require a separate signed-in session.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -318,15 +317,22 @@ ok "one Brewfile, failed install, retry and satisfied check"
 # Global updates start in a project that has its own tools and tasks.
 updates=$(cd "$tmp_home" && pwd -P)/updates
 checkout="$updates/other clone"
-mkdir -p "$updates/home/.config/mise" "$updates/bin" "$updates/project/bin" "$checkout/bin"
+mkdir -p "$updates/home/.config/mise/conf.d" "$updates/bin" "$updates/project/bin" "$checkout/bin" "$checkout/home/.claude"
 env -i PATH=/usr/bin:/bin HOME="$updates/home" GIT_CONFIG_NOSYSTEM=1 git init -q -b fixture "$checkout"
-cp bin/brew-packages "$checkout/bin/"
+cp bin/brew-packages bin/check-cursor bin/check-claude-denies "$checkout/bin/"
+printf '%s\n' '{"permissions":{"deny":["Edit(work)"]}}' >"$checkout/home/.claude/settings.work.json"
 : >"$checkout/Brewfile"
 cp config/mise/config.toml "$checkout/config.toml"
 ln -s "$checkout/config.toml" "$updates/home/.config/mise/config.toml"
+cat >"$updates/home/.config/mise/conf.d/local.toml" <<'EOF'
+[tasks."post-update:fixture"]
+run = 'touch "$HOME/discovered"'
+EOF
 mkdir -p "$updates/home/.claude" "$updates/home/.config/cursor"
-printf '{}\n' >"$updates/home/.claude/settings.json"
-printf '{}\n' >"$updates/home/.config/cursor/cli-config.json"
+printf '%s\n' '{"permissions":{"deny":["Edit(shared)","Edit(work)"]}}' >"$updates/claude.json"
+printf '%s\n' '{"privacyCache":{"privacyMode":2},"permissions":{"deny":["Write(**/shared)","Write(**/work)"]}}' >"$updates/cursor.json"
+cp "$updates/claude.json" "$updates/home/.claude/settings.json"
+cp "$updates/cursor.json" "$updates/home/.config/cursor/cli-config.json"
 cat >"$updates/project/mise.toml" <<'EOF'
 [tools]
 node = "20.11.1"
@@ -348,8 +354,11 @@ cat >"$updates/bin/stub" <<'EOF'
 set -eu
 case "${0##*/} $*" in
   "mise run setup-completions"|"mise run ca:refresh"|"mise run update:tools"|"mise run update:apps"|\
-  "mise run update:dotfiles"|"mise tasks ls --global --name-only") exec "$REAL_MISE" "$@" ;;
-  "mise run update:plugins"|"mise run update:unslop"|"mise run post-update:"*) ;;
+  "mise run update:dotfiles"|"mise tasks ls --global --name-only"|"mise run post-update:"*) exec "$REAL_MISE" "$@" ;;
+  "mise run update:plugins"|"mise run update:unslop") ;;
+  "cursor-agent --version") echo fixture-version ;;
+  "brew --prefix") echo "${HOME%/*}" ;;
+  "claude "*|"cursor-agent "*) touch "$HOME/model-attempt"; exit 1 ;;
   "mise self-update -y") touch "$HOME/updated" ;;
   "mise completion zsh") test -f "$HOME/updated"; echo refreshed ;;
   "mise upgrade --global")
@@ -378,7 +387,7 @@ case "${0##*/} $*" in
 esac
 EOF
 chmod +x "$updates/bin/stub"
-for tool in mise herdr brew pgrep aerospace osascript open defaults; do
+for tool in mise herdr brew pgrep aerospace osascript open defaults claude cursor-agent; do
   ln -s stub "$updates/bin/$tool"
 done
 cat >"$checkout/bin/keychain-ca" <<'EOF'
@@ -405,6 +414,9 @@ ok "update:tools upgrades global tools and refreshes the completion and certific
 
 update_mise run update:all && [ -f "$updates/home/hand" ] \
   || fail "update:all missed the Brewfile or hand installs: $(cat "$updates/out")"
+[ -f "$updates/home/discovered" ] || fail "update:all missed the global fixture task"
+grep -q 'post-update:cursor:.*fixture-version' "$updates/out" \
+  || fail "update:all missed the Cursor reminder: $(cat "$updates/out")"
 check_refresh
 touch "$updates/home/fail" "$updates/home/running"
 rm "$updates/home/hand" "$updates/home/bundled"
@@ -412,10 +424,12 @@ update_mise run update:all && fail "update:all hid failed upgrades"
 check_refresh
 grep -q 'update:tools.*update:apps' "$updates/out" && [ -f "$updates/home/hand" ] \
   && [ -f "$updates/home/restarted" ] || fail "failed upgrades and stale AeroSpace: $(cat "$updates/out")"
-diff -r "$updates/before" "$updates/project" && cmp config/mise/config.toml "$checkout/config.toml" \
-  && [ ! -e "$updates/home/defaults" ] && [ "$(cat "$updates/home/.claude/settings.json")" = '{}' ] \
-  && [ "$(cat "$updates/home/.config/cursor/cli-config.json")" = '{}' ] \
-  || fail "routine updates changed project files, global pins or settings"
+[ ! -e "$updates/home/model-attempt" ] || fail "update:all attempted a model call"
+cmp "$updates/claude.json" "$updates/home/.claude/settings.json" || fail "update:all changed Claude settings"
+cmp "$updates/cursor.json" "$updates/home/.config/cursor/cli-config.json" || fail "update:all changed Cursor settings"
+diff -r "$updates/before" "$updates/project" || fail "routine updates changed project files"
+cmp config/mise/config.toml "$checkout/config.toml" || fail "routine updates changed global pins"
+[ ! -e "$updates/home/defaults" ] || fail "routine updates applied defaults"
 ok "update:all reports failed upgrades even after restarting stale AeroSpace"
 
 # update:all runs every task past a failure, except a failed update:dotfiles,
@@ -2097,10 +2111,7 @@ setup_claude "market plugin"
 [ "$(stat -f "%i %m" "$cc/home/.claude/settings.json")" = "$cc_before" ] || fail "setup-claude rewrote an unchanged file"
 ok "setup-claude"
 
-# setup-claude:work, run the way setup-claude is above but with no claude on
-# PATH, so the deny check fails at once and makes no model call. The task must
-# still pass and only warn. jq gets a directory of its own, because brew's
-# bin directory holds a real claude.
+# Keep the real `claude` out of `PATH` even when it lives beside `jq`.
 ccw_run=$(yq -p toml -o json mise.toml | yq -r '.tasks."setup-claude:work".run // ""' | sed "s|{{ config_root }}|$root|g") \
   || fail "setup-claude:work's run text could not be read from mise.toml"
 [ -n "$ccw_run" ] || fail "setup-claude:work has no run text in mise.toml"
@@ -2117,8 +2128,7 @@ rm -rf "$cc/home"
 setup_claude_work
 [ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$ccw_deny,\"ask\":$ccw_ask}}" ] \
   || fail "setup-claude:work on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
-grep -q 'claude is not on PATH' "$cc/err" && grep -q 'warning: check-claude-denies failed' "$cc/err" \
-  || fail "setup-claude:work did not warn that the deny check could not run: $(cat "$cc/err")"
+[ ! -s "$cc/err" ] || fail "setup-claude:work warned without Claude Code: $(cat "$cc/err")"
 
 # After setup-claude, as bootstrap runs them: the work entries follow the shared ones.
 rm -rf "$cc/home"
@@ -3886,7 +3896,7 @@ ok "rustup settings"
 
 global_tasks=$(env_mise tasks ls --global --name-only) || fail "global tasks: $(cat "$env_home/stderr")"
 for name in update:tools update:apps update:plugins update:dotfiles update:unslop update:all \
-            setup-agents setup-completions ca:refresh post-update:claude-denies post-update:cursor post-update:fixture; do
+            setup-agents setup-completions ca:refresh post-update:cursor post-update:fixture; do
   printf '%s\n' "$global_tasks" | grep -Fxq "$name" || fail "global task missing: $name"
 done
 ok "global tasks"
@@ -4004,33 +4014,50 @@ ok "global environment"
 # package manager, managed rules or keys.
 wire=$(cd "$tmp_home" && pwd -P)/setup
 mkdir -p "$wire/bin" "$wire/repo/bin" "$wire/repo/home/.claude" "$wire/repo/home/.config/cursor" \
-  "$wire/home/.config/mise" "$wire/home/.config/herdr"
+  "$wire/home/.config/mise" "$wire/home/.claude/skills/unslop"
 cp mise.toml "$wire/repo/"
 cp bin/merge-claude-settings bin/merge-cursor-config bin/check-claude-denies bin/check-cursor "$wire/repo/bin/"
 ln -s "$root/config/mise/config.toml" "$wire/home/.config/mise/config.toml"
-ln -s "$root/config/herdr/config.toml" "$wire/home/.config/herdr/config.toml"
+ROOT_JSON=$root_json python3 - "$wire" <<'PY' || fail "agent link fixture"
+import json, os, pathlib, shutil, sys
+wire = pathlib.Path(sys.argv[1])
+for target, source in json.loads(os.environ["ROOT_JSON"])["dotfiles"].items():
+    if not target.startswith(("~/AGENTS.md", "~/.claude/", "~/.cursor/", "~/.config/herdr/")):
+        continue
+    src = wire / "repo" / source
+    link = wire / "home" / target[2:]
+    src.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(source, src)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(src)
+PY
+local_files="keybindings.json .DS_Store skills/.DS_Store skills/unslop/SKILL.md"
+for file in $local_files; do
+  printf '%s\n' "$file" >"$wire/home/.claude/$file"
+done
+ln -s ../missing "$wire/home/.claude/skills/stale"
 printf '%s\n' '{"permissions":{"deny":["Edit(shared)"]}}' >"$wire/repo/home/.claude/settings.shared.json"
 printf '%s\n' '{"permissions":{"deny":["Edit(work)"]}}' >"$wire/repo/home/.claude/settings.work.json"
 cp "$cur_frag" "$wire/repo/home/.config/cursor/"
 cat >"$wire/bin/stub" <<'EOF'
 #!/bin/sh
 set -eu
-case "${0##*/}:$1" in
+case "${0##*/}:${1:-}" in
   mise:completion) echo completion >>"$WIRE/events"; echo fixture ;;
   mise:*) exec "$REAL_MISE" "$@" ;;
   bat:*) ;;
   herdr:config) ;;
-  herdr:integration) echo "$3" >>"$WIRE/events" ;;
+  herdr:integration)
+    test -d "$HOME/.$3" && test ! -L "$HOME/.$3" || exit 1
+    echo "$3" >>"$WIRE/events" ;;
   herdr:plugin)
     printf '[{"plugin_id":"annotate","source":{"managed_path":"%s"}}]\n' "$WIRE" >"$HOME/.config/herdr/plugins.json"
     echo plugin >>"$WIRE/events" ;;
   shasum:*) echo "$PLUGIN_HASH" ;;
-  claude:plugin)
-    if [ "$2 $3" = "marketplace list" ]; then echo shared >>"$WIRE/events"; fi
-    echo '[]' ;;
-  claude:-p) echo work >>"$WIRE/events"; echo '{"type":"system","subtype":"init","tools":[]}' ;;
+  claude:plugin) echo '[]' ;;
+  claude:*|cursor-agent:*) touch "$HOME/model-attempt"; exit 1 ;;
   ln:*)
-    test ! -e "$HOME/.config/cursor/cli-config.json"
+    jq -e '.permissions.deny | contains(["Edit(shared)", "Edit(work)"])' "$HOME/.claude/settings.json" >/dev/null
     echo "${3##*/}" >>"$WIRE/events"
     exec /bin/ln "$@" ;;
   brew:--prefix) echo cursor-check >>"$WIRE/events"; echo "$WIRE" ;;
@@ -4051,28 +4078,53 @@ wire_mise() {
     "$mise_bin" "$@") </dev/null >"$wire/out" 2>&1
 }
 wire_mise trust "$wire/repo/mise.toml" || fail "setup trust: $(cat "$wire/out")"
-wire_mise run bootstrap || fail "setup task: $(cat "$wire/out")"
-python3 - "$wire/events" <<'PY' || fail "setup order: $(cat "$wire/events")"
+for pass in first rerun; do
+  : >"$wire/events"
+  wire_mise run bootstrap || fail "setup task $pass: $(cat "$wire/out")"
+  [ ! -e "$wire/home/model-attempt" ] || fail "setup attempted a model call"
+  for file in $local_files; do
+    [ "$(cat "$wire/home/.claude/$file")" = "$file" ] || fail "setup changed $file"
+  done
+  [ "$(readlink "$wire/home/.claude/skills/stale")" = ../missing ] || fail "setup changed a dangling skill link"
+  python3 - "$wire/events" <<'PY' || fail "setup order: $(cat "$wire/events")"
 import sys
 events = open(sys.argv[1]).read().splitlines()
-for step in ("completion", "claude", "plugin", "cursor", "shared", "work",
+for step in ("completion", "claude", "plugin", "cursor",
              "docker-compose", "docker-buildx", "cursor-check"):
     if events.count(step) != 1:
         sys.exit(f"expected {step} once")
 for before in ("claude", "plugin"):
     if events.index(before) > events.index("cursor"):
         sys.exit(f"herdr installed Cursor before {before}")
-for before in ("shared", "work", "docker-compose", "docker-buildx"):
-    if events.index(before) > events.index("cursor-check"):
-        sys.exit(f"Cursor ran before {before}")
+for plugin in ("docker-compose", "docker-buildx"):
+    if not events.index("cursor") < events.index(plugin) < events.index("cursor-check"):
+        sys.exit(f"{plugin} must follow herdr and precede the Cursor check")
 PY
-for plugin in docker-compose docker-buildx; do
-  [ "$(readlink "$wire/home/.docker/cli-plugins/$plugin")" = "$wire/opt/$plugin/bin/$plugin" ] \
-    || fail "setup-docker: incorrect link for $plugin"
+  for plugin in docker-compose docker-buildx; do
+    [ "$(readlink "$wire/home/.docker/cli-plugins/$plugin")" = "$wire/opt/$plugin/bin/$plugin" ] \
+      || fail "setup-docker: incorrect link for $plugin"
+  done
+  jq -e '.permissions.deny | contains(["Write(**/shared)", "Write(**/work)"])' \
+    "$wire/home/.config/cursor/cli-config.json" >/dev/null || fail "Cursor missed a Claude settings input"
 done
-jq -e '.permissions.deny | contains(["Write(**/shared)", "Write(**/work)"])' \
-  "$wire/home/.config/cursor/cli-config.json" >/dev/null || fail "Cursor missed a Claude settings input"
-ok "bootstrap setup order and merged permissions"
+ok "bootstrap setup order, merged permissions and local files on rerun"
+
+for fragment in shared work; do
+  input="$wire/repo/home/.claude/settings.$fragment.json"
+  mv "$input" "$input.saved"
+  wire_mise run setup-claude && fail "setup-claude ignored a failed $fragment merge"
+  grep -Fq "$input" "$wire/out" || fail "expected a failed $fragment merge: $(cat "$wire/out")"
+  mv "$input.saved" "$input"
+done
+ok "setup-claude reports either failed merge"
+
+rm "$wire/home/AGENTS.md" "$wire/home/.cursor/mcp.json"
+ln -s "$wire/home/.claude/keybindings.json" "$wire/home/.cursor/mcp.json"
+wire_mise run setup-agents && fail "setup accepted missing or incorrect agent links"
+for target in AGENTS.md .cursor/mcp.json; do
+  grep -Fq "$wire/home/$target" "$wire/out" || fail "setup did not name $target: $(cat "$wire/out")"
+done
+ok "setup reports missing and incorrect agent links by target"
 
 for want in use_versions_host_track=false disable_update_warning=true use_versions_host=true; do
   got=$(env_mise settings get "${want%%=*}") || fail "mise network: $(cat "$env_home/stderr")"

@@ -264,27 +264,25 @@ run = """
 """
 
 [tasks.setup-agents]
-description = "Install both herdr integrations and clean up stray Claude Code files."
+description = "Install both herdr integrations and pinned Plannotator, then check the agent links."
 depends = ["setup-agents:cursor"]
-run = """
-  rm -f ~/.claude/keybindings.json ~/.claude/.DS_Store ~/.claude/skills/.DS_Store
-  # A local copy of unslop shadows the rules inlined into the shared
-  # instruction file. -rf because it is a directory and its absence is normal.
-  rm -rf ~/.claude/skills/unslop
-  if [ -d ~/.claude/skills ]; then
-    find ~/.claude/skills -maxdepth 1 -type l ! -exec test -e {} \\; -delete
-  fi
-"""
-
-# update:all runs it last, as it runs every global post-update:* task. Unlike
-# setup-claude:work, it fails on a dead deny or a failed probe, so update:all
-# names it among its failures.
-[tasks."post-update:claude-denies"]
-description = "Print each work connector deny that matches no tool Claude Code loads."
 run = """
   set -eu
   repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
-  sh "$repo/bin/check-claude-denies" "$repo/home/.claude/settings.work.json"
+  failed=0
+  check_link() {
+    if [ ! -L "$HOME/$1" ] || [ ! "$HOME/$1" -ef "$repo/$2" ]; then
+      echo "setup-agents: $HOME/$1 must link to $repo/$2" >&2
+      failed=1
+    fi
+  }
+  check_link AGENTS.md home/.agents/AGENTS.md
+  check_link .claude/CLAUDE.md home/.agents/AGENTS.md
+  check_link .claude/statusline.sh home/.claude/statusline.sh
+  check_link .claude/usage.sh home/.claude/usage.sh
+  check_link .cursor/mcp.json home/.cursor/mcp.json
+  check_link .config/herdr/config.toml config/herdr/config.toml
+  exit "$failed"
 """
 
 # update:all runs it last, as it runs every global post-update:* task. The

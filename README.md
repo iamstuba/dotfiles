@@ -48,6 +48,20 @@ Cursor CLI
 - Run `cursor-agent login` from a terminal and pick the team in the browser. Then run `mise run setup-cursor`, which checks the privacy mode the sign-in recorded.
 - Run `cursor-agent mcp list`, then `cursor-agent mcp login <server>` for each of `linear`, `grafana`, `notion` and `wiz` that it says needs sign-in. Leave Wiz's write scope unticked. A sign-in holds for one repo or worktree and its subfolders, or for one folder outside any repo, so repeat this step in each new one.
 - Rerun `mise run setup-agents` from a terminal, not from an agent session.
+  It reports missing or incorrect agent links by path. It leaves local files
+  and broken skill links in place.
+
+Connector checks
+
+Setup and routine updates no longer warn about renamed connector tools.
+After sign-in and after connector or policy changes, check each agent separately.
+
+- In the clone, run `bin/check-claude-denies home/.claude/settings.work.json`.
+  It costs one model call and checks only Claude Code tool names. It can
+  exit successfully with skipped servers. Those servers remain unverified.
+- In the signed-in directory, run `cursor-agent mcp list-tools <server>`
+  for each Cursor CLI server. Compare the names with the `Mcp` denies in
+  `~/.config/cursor/cli-config.json`.
 
 Slack
 
@@ -94,11 +108,6 @@ The installer and `ca:refresh` stop before updating certificates if
 `$COLIMA_HOME/_lima/_config/override.yaml` is a link or differs from the
 generated file. Inspect it and move it aside before retrying. Keep local
 settings outside the generated file.
-
-`post-update:claude-denies` fails when a connector deny in
-`home/.claude/settings.work.json` matches no
-tool Claude Code loads, such as after a connector renames its tools. It makes
-one short model call and fails too when Claude Code is offline or signed out.
 
 `post-update:cursor` prints a reminder
 when `cursor-agent --version` differs from the version the last passing model
@@ -151,7 +160,8 @@ with commas. The default identity signs with the GitLab key. A profile
 that omits the provider uses the GitHub key. Setup reuses the default in
 `~/.gitconfig-local` and stops if a profile conflicts with an existing file.
 
-`mise run check` parses the manifest and runs every script, dry or, for the installer and setup-git, for real in a temp HOME against stub forge CLIs.
+`mise run check` parses the manifest and tests setup and updates in disposable
+homes with external commands stubbed. It does not run live connector checks.
 
 ## Layout
 

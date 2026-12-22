@@ -1,14 +1,14 @@
 #!/bin/sh
-# Prints each mcp__ deny in a settings fragment that matches no tool Claude
-# Code loads, so a renamed connector tool shows up instead of leaving a deny
-# that blocks nothing. setup-claude:work runs it after the merge.
+# Run `bin/check-claude-denies home/.claude/settings.work.json` after sign-in
+# and after connector or policy changes. It reports `mcp__` denies that match
+# no Claude Code tool name. Check Cursor CLI separately.
 #
 # The tool list comes from the init event of a one-turn `claude -p` run, which
 # costs one short model call and needs network and a signed-in Claude Code.
 # The run loads no user settings, because a tool the Mac already denies would
 # be missing from the list and its deny would look dead. A server that sends
 # no tools at all, such as one waiting for sign-in, is reported and its denies
-# are skipped.
+# are skipped. A successful run leaves those servers unverified.
 #
 # Exits 1 when a deny matches nothing and 2 when the probe fails.
 set -eu
