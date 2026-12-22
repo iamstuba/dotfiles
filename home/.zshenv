@@ -1,7 +1,6 @@
 # Read by every zsh, interactive or not, login or not, so it holds only exports
 # and PATH. Nothing here prints or assumes a tty. History and the interactive
-# options live in .zshrc; MISE_ENV lives in ~/.config/mise/miserc.toml, which
-# the installer writes and the manifest keeps out of tracked files.
+# options live in `.zshrc`.
 
 export XDG_CONFIG_HOME="$HOME/.config"
 # Moves .zshrc into config/zsh, and is what makes lazygit and glow read

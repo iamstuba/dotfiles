@@ -1,27 +1,23 @@
 # Dotfiles
 
-Configuration and setup for a personal Mac and the work Mac, each reproducible from a fresh install.
+Configuration and setup for a replacement work Mac and routine updates.
 
 ## Language
 
 **Mac**:
-Any Mac this repo bootstraps. Each is either a personal Mac or the work Mac. `~/.config/mise/miserc.toml` names its `personal` or `work` env and is the only place that answer lives. The installer's work question writes it once, and everything after reads it. Identity, secrets and paths that belong to one Mac or employer never enter tracked files.
+The work Mac this repo bootstraps. Identity, secrets and local paths stay outside tracked files.
 _Avoid_: laptop, host, machine, personal machine
 
 **Manifest**:
-The tracked files that together declare what every Mac gets: two mise config files and the shared Brewfile. The global mise file (`config/mise/config.toml`, symlinked) holds the tools Homebrew does not deliver, and settings; the repo-root `mise.toml` holds the symlink map, macOS defaults and hooks. Both mise files hold tasks, split by whether the task can reach the repo through `{{ config_root }}`: the global file is read from outside the clone, so tasks there cannot.
+The three tracked files that declare the setup. See [Layout](README.md#layout) for the split. Global tasks find the clone through `DOTFILES` or its default because `{{ config_root }}` in the linked file does not name the clone.
 _Avoid_: package list
 
 **Brewfile**:
-A tracked list of the Homebrew formulae, casks and taps a Mac gets, installed through the Mac's `brew` from the pre-packages hook. The shared `Brewfile` is part of the manifest, and each overlay adds its own. Every global tool Homebrew delivers is in one, on both kinds of Mac; mise keeps the rest.
+The tracked list of Homebrew formulae, casks and taps. The `pre-packages` hook runs `bin/brew-packages` to install missing packages.
 _Avoid_: bundle, package list
 
-**Overlay**:
-A pair of mise config files and a Brewfile, loaded only when `MISE_ENV` names them. Every Mac names exactly one, `work` or `personal`. Each overlay has one file beside each part of the manifest. The global `config/mise/config.<env>.toml` holds tools, settings, tasks and mise's `[hooks].postinstall`. The repo-root `mise.<env>.toml` holds dotfiles, Hooks and tasks that need the clone, and links its own global file. `Brewfile.<env>` holds the Homebrew packages only that kind of Mac gets. mise cannot remove a tool, dotfile or task the manifest declares, so whatever one kind of Mac must not get lives in the other kind's overlay.
-_Avoid_: profile, environment file, work manifest
-
 **Trust**:
-mise refuses to load a config file no human has marked trusted. Bootstrap trusts the manifest and the overlay; anything running against a throwaway HOME has to grant its own.
+The installer marks both mise files trusted before bootstrap. Each disposable home needs its own trust.
 _Avoid_: allow, approve, whitelist
 
 **Tap package**:
@@ -29,7 +25,7 @@ A Homebrew formula or cask that lives in a third-party tap rather than homebrew-
 _Avoid_: brew fallback, source build, third-party formula
 
 **Workbrew's brew**:
-`/opt/workbrew/bin/brew`, the only `brew` that may write to Homebrew on the work Mac once Workbrew manages it. Homebrew's own `brew` refuses to run there. A personal Mac has no Workbrew.
+`/opt/workbrew/bin/brew`. The installer and `bin/brew-packages` prefer it to Homebrew's `brew` when present.
 _Avoid_: the wrapper, managed brew
 
 **Bootstrap**:
@@ -41,7 +37,7 @@ The one-line `bash -c "$(curl ...)"` script that takes a fresh Mac through boots
 _Avoid_: setup script, curl-pipe-bash
 
 **Attended phase**:
-The part of the installer that can ask for terminal input. It selects the Mac, obtains sudo approval, finishes the Command Line Tools install and runs `bin/setup-git` in the clone. This includes any GitHub permission retry.
+The part of the installer that can ask for terminal input. It obtains sudo approval, finishes the Command Line Tools install and runs `bin/setup-git` in the clone. This includes any GitHub permission retry.
 _Avoid_: interactive part
 
 **Unattended phase**:
@@ -49,7 +45,7 @@ The installer closes terminal input, trusts the manifest, exports certificates o
 _Avoid_: automatic part
 
 **Hook**:
-A shell command mise runs at a fixed point of bootstrap, with only system binaries on PATH. Three exist: `pre-packages`, `post-defaults`, `final`. The work overlay's `[hooks].postinstall` is not a Hook. mise runs it after every tool install, anywhere, not at a point of bootstrap.
+A shell command mise runs at a fixed point of bootstrap. The three hooks are `pre-packages`, `post-defaults` and `final`. The global `postinstall` hook runs after tool installs, even outside bootstrap.
 _Avoid_: script, step, phase
 
 **Task**:
@@ -61,7 +57,7 @@ An action in the README that no tracked file can perform, done once after the re
 _Avoid_: click, todo, post-install
 
 **Local file**:
-A machine-specific, untracked file read next to the tracked config when present. Holds identity, work-only settings and `MISE_ENV`.
+An untracked file that holds settings or identity for this Mac.
 _Avoid_: override, secrets file
 
 **Profile**:
@@ -71,10 +67,6 @@ _Avoid_: work config, includeIf
 **Workspace**:
 An AeroSpace virtual desktop, addressed by a key and holding one or two windows.
 _Avoid_: space, desktop, screen
-
-**Bloat removal**:
-The macOS defaults changes and removable Apple app deletions bootstrap applies. The app deletions run on a personal Mac only. Never disables SIP or launch services.
-_Avoid_: debloat, hardening
 
 **Input source**:
 The macOS keyboard layout every Mac types with. Stock Finnish, picked in Setup Assistant. Left Option types characters and right Option is the terminal's Alt.
@@ -93,7 +85,7 @@ The full-screen client for reading a diff or a pull request. tuicr. Owns no git 
 _Avoid_: TUI, diff viewer, code review tool
 
 **Coding agent**:
-An agent the repo installs and configures: Claude Code on every Mac, Cursor CLI on the work Mac only, pi on a personal Mac only. herdr owns their panes on every Mac but is not one of them.
+Claude Code or Cursor CLI. Both run in herdr panes.
 _Avoid_: assistant, AI, bot, LLM
 
 **Cursor CLI**:
@@ -105,7 +97,7 @@ _Avoid_: Cursor, Grok Build, agent CLI
 _Avoid_: CLAUDE.md, rules file, system prompt
 
 **Shared settings**:
-`home/.claude/settings.shared.json`, the Claude Code deny list and status line every Mac gets. `setup-claude` adds its entries to the Mac's own `~/.claude/settings.json` and replaces that file's `statusLine`, which is never tracked or linked because Claude Code and herdr write into it. The work Mac also gets `home/.claude/settings.work.json`, whose deny and ask lists `setup-claude:work` merges the same way. That task and `update:all` run `bin/check-claude-denies`, which reports each connector deny that matches no tool, such as one a connector's rename left behind. The merge only adds, so such a deny has to be removed from the Mac's file by hand. The rest of that file belongs to the Mac.
+`setup-claude` merges `home/.claude/settings.shared.json` into `~/.claude/settings.json`. `setup-claude:work` adds the deny and ask lists from `home/.claude/settings.work.json`. Both preserve local permissions, so removing an obsolete deny requires a local edit. Claude Code and herdr write to the same file. It stays untracked.
 _Avoid_: settings template, base settings, tracked settings
 
 **Status line**:
@@ -152,10 +144,6 @@ _Avoid_: per-model probe, eval
 The field on Cmd+Space that opens apps, pastes from clipboard history and answers sums. Vorssaint's Command Bar.
 _Avoid_: Spotlight, Raycast, search bar
 
-**Daily browser**:
-LibreWolf, the browser on a personal Mac. Holds the personal session and everything that is not work. Its enterprise policies are tracked; the cookie exceptions that survive its shutdown clearing are not.
-_Avoid_: main browser, default browser, Zen
-
 **Work browser**:
-Chrome, the only browser on the work Mac. Holds the work session and the work password manager.
+Chrome. It holds the work session and the work password manager.
 _Avoid_: second browser, devtools browser, Chromium, Helium

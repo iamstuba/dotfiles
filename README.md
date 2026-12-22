@@ -1,7 +1,7 @@
 # dotfiles
 
-Configuration and setup for my Macs, reproducible from a fresh install. Heavily
-inspired by [nicknisi/dotfiles](https://github.com/nicknisi/dotfiles).
+Configuration and setup for my work Mac. Inspired by
+[nicknisi/dotfiles](https://github.com/nicknisi/dotfiles).
 
 ## Bootstrap
 
@@ -34,30 +34,16 @@ AeroSpace
 
 - To pause tiling for screen sharing, press Option+Shift+Ö then Q. Run `aerospace enable on` to resume.
 
-Mail, on a personal Mac only
-
-- Proton Mail Bridge: log in, turn on start at login.
-- Thunderbird: add the Proton account from Bridge's settings, accept the certificate exceptions; add Gmail directly.
-- Thunderbird quiet: `user_pref("mail.biff.show_alert", false);` in the profile's `user.js`. After the first alert, turn off "Badge app icon" for Thunderbird in System Settings > Notifications.
-
-LibreWolf, on a personal Mac only
-
-- Set it as the default browser in System Settings > Desktop & Dock. It never asks, and no script can set it without a confirmation dialog.
-- Sign in to Proton Pass. Proton Pass and Refined GitHub install themselves on first launch.
-- Cookies and site storage clear on every quit. History, downloads and form data stay. Allow each site you want to stay logged in to as you go. The allow list lives in the profile and is not tracked.
-- Sites show UTC time and the window opens at 1600x900. That is fingerprinting resistance, on purpose.
-- Netflix and Spotify do not play. DRM is off on purpose.
-
-GitLab, on the work Mac only
+GitLab
 
 - The first `git clone` from gitlab.com asks to confirm its host key. Compare it with the [SSH fingerprints GitLab publishes for gitlab.com](https://docs.gitlab.com/user/gitlab_com/#ssh-host-keys-fingerprints) before you answer yes.
 - Run `glab auth configure-docker` once, so `docker` pulls from GitLab's container registry through glab. glab writes its credential helper to `~/.local/bin`.
 
-Containers, on the work Mac only
+Containers
 
 - Run `colima start` before you need Docker and `colima stop` after. Nothing starts the VM at login, and a running VM holds up to 8 GiB of RAM.
 
-Cursor CLI, on the work Mac only
+Cursor CLI
 
 - Run `cursor-agent login` from a terminal and pick the team in the browser. Then run `mise run setup-cursor`, which checks the privacy mode the sign-in recorded.
 - Run `cursor-agent mcp list`, then `cursor-agent mcp login <server>` for each of `linear`, `grafana`, `notion` and `wiz` that it says needs sign-in. Leave Wiz's write scope unticked. A sign-in holds for one repo or worktree and its subfolders, or for one folder outside any repo, so repeat this step in each new one.
@@ -77,12 +63,15 @@ Extra GitHub accounts
 mise run update:all
 ```
 
-Runs, in order: `update:dotfiles` (fast-forward this repo when on main), `update:tools`
-(mise and every tool mise installs, a list of outdated herdr integrations, and on a
-personal Mac pi's extensions), `update:apps` (every Homebrew package), `update:plugins` (Neovim), `update:unslop` (the unslop rules in the shared agent
-instructions, with their diff), then every global `post-update:*` task, such as
-one another repo adds in `~/.config/mise/conf.d`. Run `mise upgrade --dry-run`
-and `bin/brew-packages upgrade --dry-run` first on a new Mac.
+Run `mise upgrade --dry-run` and `bin/brew-packages upgrade --dry-run`
+first on a new Mac. `update:all` runs these tasks in order:
+
+1. `update:dotfiles` fast-forwards this repo on `main`.
+2. `update:tools` updates mise and its tools, lists outdated herdr integrations and runs `ca:refresh`.
+3. `update:apps` upgrades Homebrew packages, including hand installs.
+4. `update:plugins` updates Neovim plugins.
+5. `update:unslop` refreshes the shared writing rules and prints the diff.
+6. Every global `post-update:*` task runs, including tasks in `~/.config/mise/conf.d`.
 
 A failed task doesn't stop the ones after it. `update:all` runs them all, then
 exits non-zero and names each task that failed. A failed `update:dotfiles` is
@@ -93,8 +82,7 @@ A tool set to `latest` stays on the version it first installed. Bootstrap and
 `mise install` keep that version, even one a repo's pin installed, and only
 `update:tools` moves it.
 
-After a CA rotation, run `mise run ca:refresh` on the work Mac.
-`update:tools` also runs it. It exports the System keychain's CAs and
+After a CA rotation, run `mise run ca:refresh`. It exports the System keychain's CAs and
 updates every mise JDK, including project versions. If an import fails,
 it still tries the other JDKs and reports the failure.
 
@@ -103,12 +91,12 @@ The installer and `ca:refresh` stop before updating certificates if
 generated file. Inspect it and move it aside before retrying. Keep local
 settings outside the generated file.
 
-On the work Mac, `update:all` also runs `post-update:claude-denies`, which
-fails when a connector deny in `home/.claude/settings.work.json` matches no
+`post-update:claude-denies` fails when a connector deny in
+`home/.claude/settings.work.json` matches no
 tool Claude Code loads, such as after a connector renames its tools. It makes
 one short model call and fails too when Claude Code is offline or signed out.
 
-On the work Mac, `update:all` also runs `post-update:cursor`. It prints a line
+`post-update:cursor` prints a reminder
 when `cursor-agent --version` differs from the version the last passing model
 check recorded, or when no passing run is recorded, and that line never fails
 the task. It then runs `bin/check-cursor`, which fails when a self-update
@@ -118,10 +106,7 @@ Run `colima restart` when the certificate export requests it, even if a
 later JDK import fails. A change to the tracked Colima template reaches an existing VM only
 after `colima delete` and a fresh `colima start`.
 
-On a personal Mac, LibreWolf quits during `update:apps` and reopens after it.
-The first run asks to let the terminal control LibreWolf; allow it.
-
-`update:apps` also restarts AeroSpace when the running AeroSpace's version
+`update:apps` restarts AeroSpace when the running version
 differs from the installed one's. The first restart may ask to let the terminal
 control AeroSpace; allow it.
 
@@ -142,13 +127,14 @@ without the installer logins. It clears both Dock pin lists and repeats
 app setup. If you skipped Apple Account sign-in in Setup Assistant, sign
 in and rerun bootstrap to write the Apple Intelligence setting.
 
-Every Homebrew package this repo installs is in a Brewfile: `Brewfile` on
-every Mac, plus `Brewfile.work` or `Brewfile.personal`. `bin/brew-packages` installs them from
-the pre-packages hook and upgrades them from `update:apps`, through Workbrew's
-brew where it exists and Homebrew's otherwise. A failed Brewfile install
-stops bootstrap before links, defaults and app setup. If brew requires
+The `pre-packages` hook runs `bin/brew-packages` against `Brewfile` with
+`--no-upgrade`. It prefers Workbrew's `brew` and uses Homebrew's otherwise.
+A failed Brewfile install stops bootstrap before links, defaults and app
+setup. If brew requires
 consent for a package, review it before retrying. `--yes` does not grant
-tap trust. SketchyBar and Borders build from source.
+tap trust. SketchyBar and Borders build from source. Vault stays out of
+the install until both the tap and the release have approval. Keep the
+existing pin.
 
 Git reads `~/.config/git/config` before `~/.gitconfig`. Later single values
 can override the identity or signing key. Run `git config --show-origin --list`
@@ -157,19 +143,17 @@ in the affected repo before editing the local files by hand. Avoid
 
 To add a directory profile, run `mise run setup-git` in the clone. Enter
 `dir=email[=github|gitlab]` with an absolute or `~/` path. Separate profiles
-with commas. The provider defaults to GitHub. Setup reuses the default in
+with commas. The default identity signs with the GitLab key. A profile
+that omits the provider uses the GitHub key. Setup reuses the default in
 `~/.gitconfig-local` and stops if a profile conflicts with an existing file.
 
 `mise run check` parses the manifest and runs every script, dry or, for the installer and setup-git, for real in a temp HOME against stub forge CLIs.
 
 ## Layout
 
-- `mise.toml`: symlink map, macOS defaults, hooks, repo-bound tasks.
-- `Brewfile`: every Homebrew package for every Mac. `Brewfile.work` and `Brewfile.personal` add the packages only that kind of Mac gets. `bin/brew-packages` installs and upgrades them.
-- `config/mise/config.toml`: tools, settings, update tasks. Symlinked to `~/.config/mise/`.
-- `config/mise/config.work.toml`: loaded when `MISE_ENV` includes `work`. It holds java and rust, the work env and settings, the JDK CA postinstall and `ca:refresh`. glab, the container tools, kubectl, k6 and protoc are in `Brewfile.work`. Its vault lines are commented out until the HashiCorp update hold lifts.
-- `config/mise/config.personal.toml`: pi and its tasks, loaded when `MISE_ENV` includes `personal`. herdr runs on both Macs, so its setup task is in `config/mise/config.toml`.
-- `mise.work.toml`: the work-only links such as the Colima template, the task that merges the work Claude Code settings, `setup-docker`, which bootstrap runs to link brew's compose and buildx into `~/.docker/cli-plugins`, and `setup-cursor`, which bootstrap runs after it to merge Cursor CLI's config and check its install. `mise.personal.toml`: the dotfiles, pi's among them, the bundled app removal and the LibreWolf policies a work Mac must not get. Each links its own global overlay. The installer sets `MISE_ENV` to exactly one of `work` and `personal`.
+- `mise.toml` declares file and directory links, macOS defaults, hooks and tasks that need the clone. Bootstrap merges both Claude settings files and links Docker plugins before `setup-cursor` reads the merged settings.
+- `Brewfile` lists the Homebrew packages.
+- `config/mise/config.toml` holds tools, settings, environment variables, the JDK import hook and global tasks. Only the file links into `~/.config/mise/`. Local settings and `conf.d` stay beside it.
 - `config/`: mirrors `~/.config`. `home/`: mirrors `$HOME` for everything outside `~/.config`. `bin/`: scripts on PATH.
 - `install.sh`, `tests/smoke.sh`, `assets/`.
 

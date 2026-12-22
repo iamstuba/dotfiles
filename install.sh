@@ -61,47 +61,7 @@ if [ -n "${NO_COLOR:-}" ] || [ ! -t 1 ]; then bold=''; reset=''; fi
 say() { printf '%s==> %s%s\n' "$bold" "$*" "$reset"; }
 run() { if [ "${DRY_RUN:-}" ]; then printf '+ %s\n' "$*"; else "$@"; fi; }
 
-step="Mac selection"
 say "Stay for the developer tools and Git setup."
-
-# miserc is the one answer to which Mac this is: mise loads the overlay it
-# names, setup-git reads it, and so do the GitLab steps below. The work
-# question, or DOTFILES_WORK, only seeds it on a Mac whose miserc sets no env.
-# Settled first, so a contradiction stops before the password prompt.
-case "${DOTFILES_WORK:-}" in "" | 0 | 1) ;; *) die "DOTFILES_WORK must be 1 or 0, not $DOTFILES_WORK" ;; esac
-miserc=$HOME/.config/mise/miserc.toml
-if grep -qs '^env *=.*"work"' "$miserc" && grep -qs '^env *=.*"personal"' "$miserc"; then
-  die "$miserc names both work and personal; keep one"
-elif grep -qs '^env *=.*"work"' "$miserc"; then
-  machine_env=work
-elif grep -qs '^env *=.*"personal"' "$miserc"; then
-  machine_env=personal
-elif grep -qs '^env *=' "$miserc"; then
-  die "$miserc sets env to neither work nor personal; fix it by hand"
-else
-  machine_env=
-fi
-if [ -n "$machine_env" ]; then
-  case "${DOTFILES_WORK:-}:$machine_env" in
-    1:personal | 0:work) die "DOTFILES_WORK=$DOTFILES_WORK, but $miserc says $machine_env; fix one of them" ;;
-  esac
-else
-  if [ -z "${DOTFILES_WORK:-}" ]; then
-    [ -t 0 ] || die "DOTFILES_WORK is unset and there is no terminal to ask"
-    printf 'Is this a work Mac (loads the work overlay)? [y/N] '
-    read -r answer
-    case "$answer" in y | Y | yes) DOTFILES_WORK=1 ;; *) DOTFILES_WORK=0 ;; esac
-  fi
-  # Every Mac gets exactly one env: mise.personal.toml carries what a work Mac
-  # must not get, since mise cannot switch off an entry mise.toml declares.
-  if [ "$DOTFILES_WORK" = 1 ]; then machine_env=work; else machine_env=personal; fi
-  if [ "${DRY_RUN:-}" ]; then
-    echo "+ write env = [\"$machine_env\"] to $miserc"
-  else
-    mkdir -p "$HOME/.config/mise"
-    printf 'env = ["%s"]\n' "$machine_env" >>"$miserc"
-  fi
-fi
 
 step="sudo approval"
 run sudo -v
@@ -141,7 +101,7 @@ if [ ! -x "$clt/usr/bin/git" ]; then
     [ -t 0 ] || die "no Command Line Tools label found and no terminal to wait on"
     xcode-select --install
     printf 'Press Return when the Command Line Tools have finished installing. '
-    read -r answer
+    read -r _
   fi
   [ "${DRY_RUN:-}" ] || [ -x "$clt/usr/bin/git" ] || die "missing $clt/usr/bin/git"
   if [ -n "$placeholder" ]; then rm -f "$placeholder"; placeholder=; fi
@@ -183,10 +143,8 @@ if [ "${DRY_RUN:-}" ]; then printf '+ (brew is %s)\n' "$brew"; fi
 export PATH="${brew%/*}:$prefix/bin:$prefix/sbin:$HOME/.local/bin:$PATH"
 step="gh install"
 [ -x "$prefix/bin/gh" ] || run "$brew" install gh
-if [ "$machine_env" = work ]; then
-  step="glab install"
-  [ -x "$prefix/bin/glab" ] || run "$brew" install glab
-fi
+step="glab install"
+[ -x "$prefix/bin/glab" ] || run "$brew" install glab
 
 # HTTPS because no key is registered yet; setup-git flips it to SSH.
 step="dotfiles clone"
@@ -205,17 +163,15 @@ exec </dev/null
 say "Unattended phase. Approve the app dialogs when you return."
 
 step="mise trust"
-for f in mise.toml mise.work.toml mise.personal.toml config/mise/config.toml config/mise/config.work.toml config/mise/config.personal.toml; do
+for f in mise.toml config/mise/config.toml; do
   run "$mise" trust "$DOTFILES/$f"
 done
 # Colima reads COLIMA_HOME only when the directory exists. The export must
 # precede the tools phase, so the first JDK install gets the keychain's CAs,
 # and must precede the VM's first start, which needs Lima's override.
-if [ "$machine_env" = work ]; then
-  step="certificate export"
-  run mkdir -p "$HOME/.local/share/colima"
-  run env COLIMA_HOME="$HOME/.local/share/colima" sh "$DOTFILES/bin/keychain-ca" export
-fi
+step="certificate export"
+run mkdir -p "$HOME/.local/share/colima"
+run env COLIMA_HOME="$HOME/.local/share/colima" sh "$DOTFILES/bin/keychain-ca" export
 step="mise bootstrap"
 run "$mise" -C "$DOTFILES" bootstrap --yes
 

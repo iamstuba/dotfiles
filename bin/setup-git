@@ -1,8 +1,6 @@
 #!/bin/sh
-# Local git identity, profiles and their signing keys, the GitHub SSH key, the
-# work Mac's GitLab login and key, and SSH remotes. Run by `mise run setup-git`
-# and by the installer. Rerunnable: every step skips what exists. --dry-run or
-# DRY_RUN=1 prints.
+# Set up Git identity, profiles, both forge logins, SSH keys and remotes.
+# The installer and `mise run setup-git` share this entry point.
 set -eu
 
 die() { echo "setup-git: $*" >&2; exit 1; }
@@ -44,32 +42,20 @@ if [ -z "${GIT_PROFILES+set}" ]; then
   fi
 fi
 
-# miserc decides the env, as it does for mise. The installer writes it before
-# calling this, so a run by hand and a run from the installer agree.
-if grep -qs '^env *=.*"work"' "$HOME/.config/mise/miserc.toml"; then
-  machine_env=work
-  default_key=$gitlab_key
-else
-  machine_env=personal
-  default_key=$github_key
-fi
-
 # Check before contacting either forge. Check again before writing because
 # the owner may have edited the files during browser login.
 identity() {
-  /usr/bin/python3 -IB - "$1" "$default_key" "$github_key" "$gitlab_key" "${DRY_RUN:-}" <<'PY'
+  /usr/bin/python3 -IB - "$1" "$github_key" "$gitlab_key" "${DRY_RUN:-}" <<'PY'
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
-action, default_key, github, gitlab, dry_run = sys.argv[1:]
+action, github, gitlab, dry_run = sys.argv[1:]
 home = Path.home()
 local = home / ".gitconfig-local"
-keys = {"github": github}
-if default_key == gitlab:
-    keys["gitlab"] = gitlab
+keys = {"github": github, "gitlab": gitlab}
 
 def die(reason):
     sys.exit(f"setup-git: {reason}")
@@ -137,8 +123,8 @@ existing = {}
 defaults = ""
 if local.exists() or local.is_symlink():
     name, address, key, includes = read_identity(local)
-    if not name or key != default_key:
-        die(f"repair user.name and user.signingkey in {local} for {default_key}")
+    if not name or key != gitlab:
+        die(f"repair user.name and user.signingkey in {local} for {gitlab}")
     if os.getenv("GIT_NAME", name) != name or os.getenv("GIT_EMAIL", address) != address:
         die(f"identity conflicts with {local}; unset GIT_NAME and GIT_EMAIL or edit it by hand")
     for path, included in includes:
@@ -154,7 +140,7 @@ else:
     if not name.strip() or not name.isprintable():
         die("provide a nonempty Git name on one line")
     address = email(os.environ["GIT_EMAIL"], "GIT_EMAIL")
-    defaults = user(address, default_key, name) + "[commit]\n\tgpgsign = true\n"
+    defaults = user(address, gitlab, name) + "[commit]\n\tgpgsign = true\n"
 
 profiles = {}
 request = os.environ["GIT_PROFILES"]
@@ -241,21 +227,19 @@ register signing
 glab() {
   GLAB_CONFIG_DIR=$HOME/.config/glab-cli GLAB_SEND_TELEMETRY=0 GITLAB_HOST=gitlab.com command glab "$@"
 }
-if [ "$machine_env" = work ]; then
-  # A login on a host with credentials always asks to re-authenticate, so check first.
-  if [ -z "$(glab config get user --host gitlab.com 2>/dev/null || true)" ]; then
-    run glab auth login --hostname gitlab.com --web -g ssh
-  fi
-  [ -f "$gitlab_key" ] || make_key "$gitlab_key"
-  # glab lists 30 keys a page by default, so one page of 100 reads the whole
-  # account. GitLab key fingerprints are unique across gitlab.com, so after a
-  # full list a refused upload means another account holds this key, and
-  # set -e stops here with glab's error.
-  gitlab_pub=$(cut -d' ' -f2 "$gitlab_key.pub" 2>/dev/null || true)
-  if [ -z "$gitlab_pub" ] || [ -n "${DRY_RUN:-}" ] \
-    || ! glab ssh-key list --per-page 100 2>/dev/null | grep -qF "$gitlab_pub"; then
-    run glab ssh-key add "$gitlab_key.pub" --title "$(hostname)" --usage-type auth_and_signing
-  fi
+# A login on a host with credentials always asks to re-authenticate, so check first.
+if [ -z "$(glab config get user --host gitlab.com 2>/dev/null || true)" ]; then
+  run glab auth login --hostname gitlab.com --web -g ssh
+fi
+[ -f "$gitlab_key" ] || make_key "$gitlab_key"
+# glab lists 30 keys a page by default, so one page of 100 reads the whole
+# account. GitLab key fingerprints are unique across gitlab.com, so after a
+# full list a refused upload means another account holds this key, and
+# set -e stops here with glab's error.
+gitlab_pub=$(cut -d' ' -f2 "$gitlab_key.pub" 2>/dev/null || true)
+if [ -z "$gitlab_pub" ] || [ -n "${DRY_RUN:-}" ] \
+  || ! glab ssh-key list --per-page 100 2>/dev/null | grep -qF "$gitlab_pub"; then
+  run glab ssh-key add "$gitlab_key.pub" --title "$(hostname)" --usage-type auth_and_signing
 fi
 
 identity write

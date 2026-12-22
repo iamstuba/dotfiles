@@ -33,24 +33,15 @@ if command -v zsh >/dev/null 2>&1; then
 fi
 ok "syntax"
 
-# Every tracked TOML and YAML file reaches python through `yq -o json`. A
-# fresh Mac's python is the CLT's 3.9, which carries json and neither tomllib
-# nor PyYAML, so this block and the two YAML probes below skipped on every
-# machine this repo has ever run on. yq is in [tools]; the guard below is what
-# catches its absence, because the inventory block at the end only checks that
-# tools resolved on a machine that has mise.
-command -v yq >/dev/null 2>&1 \
-  || fail "yq is not on PATH; it is in [tools] and every config probe here reads through it"
+for validator in yq jq python3 mise zsh git bat delta cursor-agent rustup; do
+  command -v "$validator" >/dev/null 2>&1 || fail "$validator is not on PATH"
+done
 
 # One file at a time, and never as `yq ... | python3`. This file is sh with
 # set -eu and no pipefail, so a pipeline reports only python's status and a yq
 # failure would pass the moment the python side tolerated empty stdin.
 root_json=$(yq -p toml -o json mise.toml) || fail "mise.toml does not parse"
 global_json=$(yq -p toml -o json config/mise/config.toml) || fail "config/mise/config.toml does not parse"
-work_json=$(yq -p toml -o json config/mise/config.work.toml) || fail "config/mise/config.work.toml does not parse"
-global_personal_json=$(yq -p toml -o json config/mise/config.personal.toml) || fail "config/mise/config.personal.toml does not parse"
-root_work_json=$(yq -p toml -o json mise.work.toml) || fail "mise.work.toml does not parse"
-personal_json=$(yq -p toml -o json mise.personal.toml) || fail "mise.personal.toml does not parse"
 colima_template=home/.local/share/colima/_templates/default.yaml
 colima_json=$(yq -p yaml -o json "$colima_template") || fail "$colima_template does not parse"
 
@@ -69,18 +60,13 @@ if [ -f config/tuicr/config.toml ]; then
   tuicr_json=$(yq -p toml -o json config/tuicr/config.toml) || fail "config/tuicr/config.toml does not parse"
 fi
 
-ROOT_JSON=$root_json ROOT_WORK_JSON=$root_work_json PERSONAL_JSON=$personal_json GLOBAL_JSON=$global_json WORK_JSON=$work_json \
-GLOBAL_PERSONAL_JSON=$global_personal_json \
+ROOT_JSON=$root_json GLOBAL_JSON=$global_json \
 STARSHIP_JSON=$starship_json YAZI_JSON=$yazi_json TUICR_JSON=$tuicr_json \
 python3 - <<'PY' || fail "manifest shape"
 import sys, os, json, pathlib, re
 
 root = json.loads(os.environ["ROOT_JSON"])
 global_cfg = json.loads(os.environ["GLOBAL_JSON"])
-work = json.loads(os.environ["WORK_JSON"]) or {}  # yq reads an empty file as null
-root_work = json.loads(os.environ["ROOT_WORK_JSON"])
-personal = json.loads(os.environ["PERSONAL_JSON"])
-global_personal = json.loads(os.environ["GLOBAL_PERSONAL_JSON"])
 errs = []
 
 if "dotfiles" in global_cfg or "bootstrap" in global_cfg:
@@ -89,207 +75,21 @@ if "tools" in global_cfg and next(iter(global_cfg["tools"])) != "node":
     errs.append("node must be the first tool so npm: tools run on it")
 if "tools" in root:
     errs.append("repo-root file carries tools; they are only on PATH inside the clone")
-if set(work) - {"tools", "env", "settings", "hooks", "tasks"}:
-    errs.append(f"overlay carries unexpected tables: {sorted(set(work) - {'tools', 'env', 'settings', 'hooks', 'tasks'})}")
-# The JDK import is the one hook. Any other runs after every install of
-# anything, anywhere, on the work Mac.
-if set(work.get("hooks", {})) - {"postinstall"}:
-    errs.append(f"work overlay's hooks are {sorted(work['hooks'])}, not only postinstall")
-# A block named after a config.toml task may carry depends or depends_post
-# and nothing else, for the reason config.personal.toml's blocks may not.
-for name, task in work.get("tasks", {}).items():
-    if name in global_cfg.get("tasks", {}) and not set(task) <= {"depends", "depends_post"}:
-        errs.append(f"config.work.toml's {name} carries {sorted(task)}, not only depends or depends_post")
-    # Cursor CLI's half may depend on herdr's, which config.toml defines.
-    for dep in task.get("depends", []):
-        if dep not in work.get("tasks", {}) and dep != "setup-agents:herdr":
-            errs.append(f"config.work.toml's {name} runs {dep} before it, which the file never defines")
-    for dep in task.get("depends_post", []):
-        if dep not in work.get("tasks", {}):
-            errs.append(f"config.work.toml's {name} runs {dep} after it, which the file never defines")
-# Only the work Mac uses gitlab.com, so glab's env lives in this overlay and
-# nowhere a personal Mac loads.
-if work.get("env", {}).get("GLAB_SEND_TELEMETRY") != "0":
-    errs.append("work overlay does not set GLAB_SEND_TELEMETRY = \"0\", so glab reports usage")
-if work.get("env", {}).get("GLAB_CONFIG_DIR") != "{{ env.HOME }}/.config/glab-cli":
-    errs.append("work overlay does not pin GLAB_CONFIG_DIR to ~/.config/glab-cli, so a GUI-launched glab misses the login")
-# Every work tool, by what follows its backend prefix, so the same repo under
-# another backend is caught too. The repo's owner stays in, so one owner's
-# cli does not claim every other */cli. A personal Mac loads these files.
-def bare_name(key):
-    return key.split(":", 1)[-1]
-# A registry short name such as lima names no owner, so it is the same tool as
-# any key whose last path segment it equals, aqua:lima-vm/lima included.
-def is_short(key):
-    return ":" not in key and "/" not in key
-def last_segment(key):
-    return bare_name(key).rsplit("/", 1)[-1]
-def work_twin(key):
-    for wk in work.get("tools", {}):
-        if bare_name(wk) == bare_name(key):
-            return wk
-        if (is_short(wk) or is_short(key)) and last_segment(wk) == last_segment(key):
-            return wk
-    return None
-for name, cfg in (("config/mise/config.toml", global_cfg), ("config/mise/config.personal.toml", global_personal)):
-    for key in cfg.get("tools", {}):
-        twin = work_twin(key)
-        if twin:
-            errs.append(f"{name} declares {key}, and {twin} belongs only in config.work.toml")
-for name, cfg in (("config/mise/config.toml", global_cfg), ("config/mise/config.personal.toml", global_personal)):
-    for key in set(cfg.get("env", {})) & set(work.get("env", {})):
-        errs.append(f"{name} sets {key}, which belongs only in config.work.toml")
-# docker writes ~/.docker/config.json itself, tokens and credHelpers included,
-# so nothing links into ~/.docker. A credsStore from the osxkeychain helper
-# covers ECR's fallback login, so the ECR helper stays out.
-for name, cfg in (("mise.toml", root), ("mise.work.toml", root_work), ("mise.personal.toml", personal)):
-    for target in cfg.get("dotfiles", {}):
-        if target == "~/.docker" or target.startswith("~/.docker/"):
-            errs.append(f"{name} links {target}, so docker's own tokens and credHelpers would land in the clone")
-for name, cfg in (("config/mise/config.toml", global_cfg), ("config/mise/config.work.toml", work),
-                  ("config/mise/config.personal.toml", global_personal)):
-    for key in cfg.get("tools", {}):
-        if "ecr-credential-helper" in key or "ecr-login" in key:
-            errs.append(f"{name} declares {key}; docker login's ECR fallback uses the keychain helper")
-if set(root_work) - {"dotfiles", "tasks"}:
-    errs.append(f"repo-root overlay carries more than its links and tasks: {sorted(set(root_work) - {'dotfiles', 'tasks'})}")
-# A block named after a mise.toml task may carry depends_post and nothing
-# else, for the reason config.personal.toml's blocks may not.
-for name, task in root_work.get("tasks", {}).items():
-    if name in root.get("tasks", {}) and set(task) != {"depends_post"}:
-        errs.append(f"mise.work.toml's {name} carries {sorted(task)}, not only depends_post")
-    for dep in task.get("depends_post", []):
-        if dep not in root_work.get("tasks", {}):
-            errs.append(f"mise.work.toml's {name} runs {dep} after it, which the file never defines")
-# setup-claude is in mise.toml, and a commandless block layers onto a task
-# only from the same half of the manifest, so one here would do nothing.
-if "setup-claude" in work.get("tasks", {}):
-    errs.append("config/mise/config.work.toml defines setup-claude, which layers onto nothing; it belongs in mise.work.toml")
-# One row links the global overlay, and without it the work overlay stops
-# loading. The rest are work-only files. Any other row belongs in mise.toml or
-# mise.personal.toml.
-work_links = {
-    "~/.config/mise/config.work.toml": "config/mise/config.work.toml",
-    "~/.local/share/colima/_templates/default.yaml": "home/.local/share/colima/_templates/default.yaml",
-    "~/.cursor/mcp.json": "home/.cursor/mcp.json",
+links = root["dotfiles"]
+required = {
+    "~/.config/mise/config.toml": "config/mise/config.toml",
+    "~/.config/herdr/config.toml": "config/herdr/config.toml",
+    "~/.claude/CLAUDE.md": "home/.agents/AGENTS.md",
     "~/AGENTS.md": "home/.agents/AGENTS.md",
+    "~/.cursor/mcp.json": "home/.cursor/mcp.json",
+    "~/.local/share/colima/_templates/default.yaml": "home/.local/share/colima/_templates/default.yaml",
 }
-if root_work.get("dotfiles", {}) != work_links:
-    errs.append(f"mise.work.toml's dotfiles are {root_work.get('dotfiles', {})}, not {work_links}, so the work overlay stops loading, loses a link or carries another Mac's")
-for target in root_work.get("dotfiles", {}):
-    if target in root.get("dotfiles", {}):
-        errs.append(f"{target} is in both mise.toml and mise.work.toml, so personal gets it too")
-# LibreWolf replaced Zen, so neither file may name Zen again, even in a comment.
-for name in ("mise.toml", "mise.work.toml"):
-    if re.search(r"\bzen\b", pathlib.Path(name).read_text(), re.I):
-        errs.append(f"{name} names Zen, which LibreWolf replaced")
-# The personal overlay adds dotfiles and hooks. One also in mise.toml would
-# reach the work Mac anyway, which is the one thing this file exists to prevent.
-if set(personal) - {"dotfiles", "bootstrap"}:
-    errs.append(f"personal overlay carries unexpected tables: {sorted(set(personal) - {'dotfiles', 'bootstrap'})}")
-if set(personal.get("bootstrap", {})) - {"hooks"}:
-    errs.append("personal overlay's bootstrap carries more than hooks")
-if "remove-bundled-apps" not in json.dumps(personal.get("bootstrap", {}).get("hooks", {})):
-    errs.append("personal overlay no longer runs remove-bundled-apps")
-if "remove-bundled-apps" in json.dumps(root.get("bootstrap", {}).get("hooks", {})):
-    errs.append("mise.toml runs remove-bundled-apps, so the work Mac loses its apps too")
-if "librewolf-policies" not in json.dumps(personal.get("bootstrap", {}).get("hooks", {})):
-    errs.append("personal overlay no longer runs librewolf-policies, so Proton Pass and Refined GitHub never install")
-if "librewolf-policies" in json.dumps(root.get("bootstrap", {}).get("hooks", {})):
-    errs.append("mise.toml runs librewolf-policies, so the work Mac gets a LibreWolf domain")
-for target in personal.get("dotfiles", {}):
-    if target in root.get("dotfiles", {}):
-        errs.append(f"{target} is in both mise.toml and mise.personal.toml, so work gets it too")
-if "~/.config/mise/config.personal.toml" not in personal.get("dotfiles", {}):
-    errs.append("mise.personal.toml no longer links config.personal.toml, so a personal Mac loses pi")
-
-# pi is personal-only. Anything of pi's in either half of the manifest reaches
-# the work Mac, because mise cannot switch off what a loaded file declares.
-def strings(x):
-    if isinstance(x, str):
-        yield x
-    elif isinstance(x, dict):
-        for v in x.values():
-            yield from strings(v)
-    elif isinstance(x, list):
-        for v in x:
-            yield from strings(v)
-
-# Each tool's registry names, the directory its links live under, and a task
-# line that runs it or names that directory.
-personal_only = {
-    "pi": (("pi", "pi-coding-agent"), "~/.pi",
-           re.compile(r"(?:^|[\s;&|(`])pi(?:\s|$)|~/\.pi\b")),
-}
-for name, cfg in (("config/mise/config.toml", global_cfg), ("mise.toml", root)):
-    for tool, (keys, link_dir, cmd) in personal_only.items():
-        for key in cfg.get("tools", {}):
-            if re.split(r"[:/]", key)[-1] in keys:
-                errs.append(f"{name} declares {key}; {tool} is in config.personal.toml")
-        for target in cfg.get("dotfiles", {}):
-            if target == link_dir or target.startswith(link_dir + "/"):
-                errs.append(f"{name} links {target}; {tool}'s links are in mise.personal.toml")
-        for text in strings([cfg.get("tasks", {}), cfg.get("bootstrap", {}).get("hooks", {})]):
-            for line in text.splitlines():
-                if cmd.search(line):
-                    errs.append(f"{name} runs {tool}: {line.strip()!r}")
-    if "pi" in cfg.get("settings", {}).get("minimum_release_age_excludes", []):
-        errs.append(f"{name} excludes pi from the release age; config.personal.toml does")
-# Cursor CLI is work-only, so its links and tasks live in the two work files.
-# Each tool's registry names, the paths its links take, and a task line that
-# runs it or names one of those paths.
-work_only = {
-    "Cursor CLI": (("cursor-cli", "cursor-agent"), ("~/.cursor", "~/.config/cursor", "~/AGENTS.md"),
-                   re.compile(r"cursor-agent|(?:~|\$HOME|\$\{HOME\})/(?:\.cursor|\.config/cursor|AGENTS\.md)\b")),
-}
-for name, cfg in (("mise.toml", root), ("mise.personal.toml", personal),
-                  ("config/mise/config.toml", global_cfg), ("config/mise/config.personal.toml", global_personal)):
-    for tool, (keys, link_paths, cmd) in work_only.items():
-        for key in cfg.get("tools", {}):
-            if re.split(r"[:/]", key)[-1] in keys:
-                errs.append(f"{name} declares {key}; {tool} is in Brewfile.work")
-        for target in cfg.get("dotfiles", {}):
-            if any(target == p or target.startswith(p + "/") for p in link_paths):
-                errs.append(f"{name} links {target}; {tool}'s links are in mise.work.toml")
-        for text in strings([cfg.get("tasks", {}), cfg.get("bootstrap", {}).get("hooks", {})]):
-            for line in text.splitlines():
-                if cmd.search(line):
-                    errs.append(f"{name} runs {tool}: {line.strip()!r}")
-# herdr runs on both Macs, so the shared half holds its link and setup task,
-# and neither personal file names either. The Brewfile check below finds its
-# package.
-if root.get("dotfiles", {}).get("~/.config/herdr/config.toml") != "config/herdr/config.toml":
-    errs.append("mise.toml does not link ~/.config/herdr/config.toml, so herdr runs on its defaults, every call home on")
-for target in personal.get("dotfiles", {}):
-    if target == "~/.config/herdr" or target.startswith("~/.config/herdr/"):
-        errs.append(f"mise.personal.toml links {target}; herdr's links are in mise.toml")
-if "herdr" in global_personal.get("tools", {}):
-    errs.append("config.personal.toml declares herdr; the shared Brewfile installs it")
-if "setup-agents:herdr" in global_personal.get("tasks", {}):
-    errs.append("config.personal.toml defines setup-agents:herdr, so a work Mac loses herdr's integration")
-if "setup-agents:herdr" not in global_cfg.get("tasks", {}).get("setup-agents", {}).get("depends", []):
-    errs.append("config.toml's setup-agents does not depend on setup-agents:herdr, so no Mac installs herdr's integration")
-pi_setup = global_personal.get("tasks", {}).get("setup-agents:pi", {})
-if "setup-agents:herdr" not in pi_setup.get("depends", []):
-    errs.append("setup-agents:pi does not depend on setup-agents:herdr, so `herdr integration install pi` can run before herdr is set up")
-if "setup-agents:pi" in global_personal.get("tasks", {}).get("setup-agents", {}).get("depends_post", []):
-    errs.append("config.personal.toml runs setup-agents:pi as depends_post, so herdr's half runs twice")
-
-# The global personal overlay holds pi's tool and tasks. A block named after
-# a config.toml task may carry depends or depends_post and nothing else: run
-# or description there replaces the task instead of adding to it.
-if set(global_personal) - {"tools", "settings", "tasks"}:
-    errs.append(f"config.personal.toml carries unexpected tables: {sorted(set(global_personal) - {'tools', 'settings', 'tasks'})}")
-for name, task in global_personal.get("tasks", {}).items():
-    if name in global_cfg.get("tasks", {}) and not set(task) <= {"depends", "depends_post"}:
-        errs.append(f"config.personal.toml's {name} carries {sorted(task)}, not only depends or depends_post")
-    # pi's own task may depend on herdr's, which config.toml defines.
-    added = task.get("depends", []) if name in global_cfg.get("tasks", {}) else []
-    for dep in added + task.get("depends_post", []):
-        if dep not in global_personal.get("tasks", {}):
-            errs.append(f"config.personal.toml's {name} runs {dep}, which the file never defines")
-
-for target, src in {**root.get("dotfiles", {}), **personal.get("dotfiles", {}), **root_work.get("dotfiles", {})}.items():
+for target, source in required.items():
+    if links.get(target) != source:
+        errs.append(f"{target} must link to {source}")
+for target, src in links.items():
+    if target == "~/.docker" or target.startswith("~/.docker/"):
+        errs.append(f"{target} would put Docker credentials in the clone")
     source = src if isinstance(src, str) else src.get("source", "")
     if any(c in target + source for c in "*?["):
         errs.append(f"wildcard in dotfiles entry {target}")
@@ -321,47 +121,30 @@ hooks = set(root["bootstrap"].get("hooks", {}))
 if hooks != {"pre-packages", "post-defaults", "final"}:
     errs.append(f"hooks are {sorted(hooks)}")
 
-# Homebrew packages live in the Brewfiles, and mise's brew managers are off.
-# A brew: or brew-cask: entry would bring back mise pouring bottles.
-for name, cfg in (("mise.toml", root), ("mise.work.toml", root_work), ("mise.personal.toml", personal),
-                  ("config/mise/config.toml", global_cfg), ("config/mise/config.work.toml", work),
-                  ("config/mise/config.personal.toml", global_personal)):
-    for key in cfg.get("bootstrap", {}).get("packages", {}):
-        if key.split(":", 1)[0] in ("brew", "brew-cask"):
-            errs.append(f"{name} declares {key}; Homebrew packages belong in a Brewfile")
+settings = global_cfg["settings"]
+if settings.get("system_packages") != {"managers": [], "sudo": False}:
+    errs.append("mise system package managers and sudo must be off")
+if settings.get("minimum_release_age") != "7d":
+    errs.append("mise release age differs from the installer's seven days")
 
-# Each Brewfile stays a plain list: one tap, brew or cask with a quoted name,
-# and greedy: true only on a cask.
 brewfile_line = re.compile(r'(tap|brew|cask) "([^"\s]+)"(, greedy: true)?(\s+#.*)?')
-brew_names = {}
-for p in sorted(pathlib.Path(".").glob("Brewfile*")):
-    for n, line in enumerate(p.read_text().splitlines(), 1):
-        if re.fullmatch(r"\s*(#.*)?", line):
-            continue
-        m = brewfile_line.fullmatch(line)
-        if not m or (m.group(3) and m.group(1) != "cask"):
-            errs.append(f"{p}:{n} is not one tap, brew or cask with a quoted name, greedy: true only on a cask: {line!r}")
-        elif m.group(1) != "tap":
-            brew_names[m.group(2).rsplit("/", 1)[-1]] = f"{p}:{n}"
-            if m.group(2) == "herdr" and p.name != "Brewfile":
-                errs.append(f"{p}:{n} installs herdr, which the shared Brewfile installs for both Macs")
-            if m.group(2) == "cursor-cli" and p.name != "Brewfile.work":
-                errs.append(f"{p}:{n} installs cursor-cli, which only the work Mac gets")
-if "herdr" not in brew_names:
-    errs.append("no Brewfile installs herdr, so neither Mac gets it")
-if "cursor-cli" not in brew_names:
-    errs.append("no Brewfile installs cursor-cli, so the work Mac has no Cursor CLI")
-# No tool from two sources. A renamed tool, such as git-delta against delta,
-# slips through, so each move drops its mise entry in the same commit.
-for name, cfg in (("config/mise/config.toml", global_cfg), ("config/mise/config.work.toml", work),
-                  ("config/mise/config.personal.toml", global_personal)):
-    for key in cfg.get("tools", {}):
-        if last_segment(key) in brew_names:
-            errs.append(f"{name} declares {key}, and {brew_names[last_segment(key)]} installs it from Homebrew")
-
-age = global_cfg.get("settings", {}).get("minimum_release_age")
-if not isinstance(age, str):
-    errs.append(f"minimum_release_age must be a duration string, got {age!r}")
+brew_names = set()
+for n, line in enumerate(pathlib.Path("Brewfile").read_text().splitlines(), 1):
+    if re.fullmatch(r"\s*(#.*)?", line):
+        continue
+    m = brewfile_line.fullmatch(line)
+    if not m or (m.group(3) and m.group(1) != "cask"):
+        errs.append(f"Brewfile:{n}: unexpected entry {line!r}")
+    elif m.group(1) != "tap":
+        name = m.group(2).rsplit("/", 1)[-1]
+        if name in brew_names:
+            errs.append(f"Brewfile:{n}: duplicate {name}")
+        brew_names.add(name)
+for name in {"herdr", "cursor-cli"} - brew_names:
+    errs.append(f"Brewfile does not install {name}")
+for key in global_cfg["tools"]:
+    if re.split(r"[:/]", key)[-1] in brew_names:
+        errs.append(f"mise and Homebrew both install {key}")
 
 # Every tracked TOML the shell area added, parsed rather than diffed. A file
 # that does not parse never reaches here: yq refuses it above and names it.
@@ -392,9 +175,6 @@ for path, var in (("config/starship.toml", "STARSHIP_JSON"),
 for name in ("bootstrap", "setup-git", "setup-claude", "refresh-unslop", "refresh-herdr-plugin", "check"):
     if name not in root.get("tasks", {}):
         errs.append(f"repo-root task missing: {name}")
-for name in ("update:tools", "update:apps", "update:plugins", "update:dotfiles", "update:unslop", "update:all", "setup-agents", "setup-completions"):
-    if name not in global_cfg.get("tasks", {}):
-        errs.append(f"global task missing: {name}")
 
 for e in errs:
     print("  " + e, file=sys.stderr)
@@ -402,10 +182,7 @@ sys.exit(1 if errs else 0)
 PY
 ok "manifest shape"
 
-# Colima's template, read as data because a personal Mac has no Colima to
-# run. The probe checks values and allows other keys, so it still passes if
-# the file becomes Colima's full default. It wants one mount, because the
-# default mounts all of $HOME writable.
+# The default mount exposes all of `$HOME` to the VM for writes.
 COLIMA_JSON=$colima_json SRC=$colima_template python3 - <<'PY' || fail "Colima template"
 import json, os, sys
 cfg = json.loads(os.environ["COLIMA_JSON"]) or {}
@@ -450,90 +227,16 @@ echo "$out" | grep -q 'dict-add 64 ' || fail "post-defaults: hotkey 64 missing"
 echo "$out" | grep -q 'dict-add 65 ' || fail "post-defaults: hotkey 65 missing"
 ok "macos-post-defaults --dry-run"
 
-HOME=$tmp_home sh bin/remove-bundled-apps --dry-run >/dev/null || fail "remove-bundled-apps --dry-run"
-# The --bogus calls set DRY_RUN=1, so a parser that wrongly accepts the
-# argument still only prints and leaves this Mac alone.
-DRY_RUN=1 sh bin/remove-bundled-apps --bogus >/dev/null 2>&1 && fail "remove-bundled-apps: unknown argument accepted"
-ok "remove-bundled-apps --dry-run"
-
-# LibreWolf's policies. Firefox merges policy sources by top-level key, so the
-# tracked ExtensionSettings replaces LibreWolf's whole block and must restate
-# its "*" and uBlock Origin entries.
-lw_plist=assets/librewolf-policies.plist
-plutil -lint -s "$lw_plist" || fail "$lw_plist does not lint"
-lw_json=$(plutil -convert json -o - "$lw_plist") || fail "$lw_plist does not convert to JSON"
-lw_out=$(HOME=$tmp_home sh bin/librewolf-policies --dry-run) || fail "librewolf-policies --dry-run"
-DRY_RUN=1 sh bin/librewolf-policies --bogus >/dev/null 2>&1 && fail "librewolf-policies: unknown argument accepted"
-# A Mac without LibreWolf skips the bundled policies.json comparison. Set
-# LIBREWOLF_APP to a fake bundle to run it there.
-LW_JSON=$lw_json LW_OUT=$lw_out LW_APP=${LIBREWOLF_APP:-/Applications/LibreWolf.app} \
-python3 - <<'PY' || fail "librewolf policies"
-import json, os, pathlib, sys
-
-policies = json.loads(os.environ["LW_JSON"])
-errs = []
-# The script and the plist each list the keys, so this compares the two.
-# defaults import would wipe the keys Gecko writes, so only per-key writes pass.
-written = []
-for line in os.environ["LW_OUT"].splitlines():
-    words = line.split()
-    if words[:4] != ["+", "defaults", "write", "net.librewolf.librewolf"] or len(words) < 6:
-        errs.append(f"librewolf-policies --dry-run printed {line[:80]!r}, not a defaults write of one key")
-    else:
-        written.append(words[4])
-if sorted(written) != sorted(policies):
-    errs.append(f"librewolf-policies writes {written}, but the plist holds {sorted(policies)}")
-want = {"EnterprisePoliciesEnabled", "ExtensionSettings", "Homepage"}
-if set(policies) != want:
-    errs.append(f"plist top-level keys are {sorted(policies)}, not {sorted(want)}; each one overrides LibreWolf's own policy of that name")
-if policies.get("EnterprisePoliciesEnabled") is not True:
-    errs.append("EnterprisePoliciesEnabled is not true, so LibreWolf ignores its defaults domain")
-if policies.get("Homepage") != {"StartPage": "previous-session"}:
-    errs.append("Homepage is not just StartPage = previous-session, so the tabs do not come back")
-ext = policies.get("ExtensionSettings", {})
-addons = {
-    "uBlock0@raymondhill.net",
-    "78272b6fa58f4a1abaac99321d503a20@proton.me",
-    "{a4c4eda4-fb84-4a84-b4a1-f7c1cbf2a1ad}",
-}
-if set(ext) != addons | {"*"}:
-    errs.append(f"ExtensionSettings holds {sorted(ext)}, not *, uBlock Origin, Proton Pass and Refined GitHub")
-for guid in sorted(addons & set(ext)):
-    if ext[guid].get("installation_mode") != "normal_installed":
-        errs.append(f"{guid} is not normal_installed, so it either never installs or cannot be disabled")
-    # A URL naming another GUID would install whatever that listing is.
-    if guid not in ext[guid].get("install_url", ""):
-        errs.append(f"{guid}'s install_url does not name its own GUID")
-if "locale" in ext.get("*", {}).get("allowed_types", ["locale"]):
-    errs.append("ExtensionSettings * allows language packs, which LibreWolf blocks")
-# Catches LibreWolf changing its own entries upstream, which the tracked block
-# would otherwise silently undo.
-app = pathlib.Path(os.environ["LW_APP"])
-if app.exists():
-    bundled = json.loads((app / "Contents/Resources/distribution/policies.json").read_text())
-    for key, entry in bundled["policies"]["ExtensionSettings"].items():
-        if ext.get(key) != entry:
-            errs.append(f"ExtensionSettings {key} differs from {app.name}'s bundled policies.json; restate LibreWolf's entry")
-else:
-    print(f"skip LibreWolf bundled policies: {app} is missing")
-
-for e in errs:
-    print("  " + e, file=sys.stderr)
-sys.exit(1 if errs else 0)
-PY
-ok "librewolf policies"
-
-# Which brew bin/brew-packages picks and which Brewfiles it names. Both brew
-# paths point at stubs or at nothing, so the dry run never sees this Mac's.
+# Both executables point at stubs or at nothing.
 bp=$tmp_home/brew-packages
 mkdir -p "$bp"
 printf '#!/bin/sh\nexit 0\n' >"$bp/workbrew"
 printf '#!/bin/sh\nexit 0\n' >"$bp/homebrew"
 chmod +x "$bp/workbrew" "$bp/homebrew"
-brew_packages() { # $1: Workbrew's brew, $2: Homebrew's, $3: MISE_ENV, the rest: arguments
-  bp_wb=$1 bp_hb=$2 bp_env=$3
-  shift 3
-  HOME=$tmp_home MISE_ENV=$bp_env DOTFILES_WORKBREW_BREW=$bp_wb DOTFILES_HOMEBREW_BREW=$bp_hb \
+brew_packages() {
+  bp_wb=$1 bp_hb=$2
+  shift 2
+  HOME=$tmp_home DOTFILES_WORKBREW_BREW=$bp_wb DOTFILES_HOMEBREW_BREW=$bp_hb \
     sh bin/brew-packages "$@"
 }
 installer_line='NONINTERACTIVE=1 /bin/bash -c .*Homebrew/install'
@@ -543,11 +246,11 @@ for pick in both homebrew neither; do
     homebrew) wb=$bp/missing hb=$bp/homebrew want=$bp/homebrew ;;
     neither) wb=$bp/missing hb=$bp/missing want=$bp/missing ;;
   esac
-  out=$(brew_packages "$wb" "$hb" work install --dry-run) || fail "brew-packages install --dry-run with $pick"
+  out=$(brew_packages "$wb" "$hb" install --dry-run) || fail "brew-packages install --dry-run with $pick"
   echo "$out" | grep -qxF "+ (brew is $want)" || fail "brew-packages with $pick did not pick $want:
 $out"
   echo "$out" | grep -qF "+ $want bundle check --no-upgrade --file=$root/Brewfile || $want bundle install --no-upgrade --file=$root/Brewfile" \
-    || fail "brew-packages with $pick does not install the shared Brewfile through $want:
+    || fail "brew-packages with $pick does not install the Brewfile through $want:
 $out"
   if [ "$pick" = neither ]; then
     echo "$out" | grep -q "$installer_line" || fail "brew-packages with no brew does not run Homebrew's installer"
@@ -555,25 +258,16 @@ $out"
     fail "brew-packages with $pick runs Homebrew's installer"
   fi
 done
-for env in work personal; do
-  case $env in work) other=personal ;; *) other=work ;; esac
-  out=$(brew_packages "$bp/workbrew" "$bp/homebrew" "$env" install --dry-run) || fail "brew-packages install --dry-run under $env"
-  echo "$out" | grep -qF -- "--file=$root/Brewfile.$env" || fail "brew-packages under MISE_ENV=$env misses Brewfile.$env"
-  if echo "$out" | grep -qF -- "--file=$root/Brewfile.$other"; then
-    fail "brew-packages under MISE_ENV=$env names Brewfile.$other"
-  fi
-done
-out=$(brew_packages "$bp/workbrew" "$bp/homebrew" work upgrade --dry-run) || fail "brew-packages upgrade --dry-run"
+out=$(brew_packages "$bp/workbrew" "$bp/homebrew" upgrade --dry-run) || fail "brew-packages upgrade --dry-run"
 [ "$(echo "$out" | grep -v '^+ (')" = "+ $bp/workbrew bundle install --file=$root/Brewfile
-+ $bp/workbrew bundle install --file=$root/Brewfile.work
 + $bp/workbrew upgrade" ] || fail "brew-packages upgrade --dry-run printed:
 $out"
 printf '#!/bin/sh\necho "${HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS:-unset}" >>"%s/env"\n' "$bp" >"$bp/envbrew"
 chmod +x "$bp/envbrew"
-brew_packages "$bp/envbrew" "$bp/missing" work upgrade >/dev/null || fail "brew-packages upgrade with a stub brew"
+brew_packages "$bp/envbrew" "$bp/missing" upgrade >/dev/null || fail "brew-packages upgrade with a stub brew"
 [ "$(sort -u "$bp/env")" = 1 ] \
   || fail "brew-packages lets brew upgrade casks that update themselves: $(cat "$bp/env")"
-brew_packages "$bp/missing" "$bp/missing" work upgrade --dry-run >/dev/null 2>&1 \
+brew_packages "$bp/missing" "$bp/missing" upgrade --dry-run >/dev/null 2>&1 \
   && fail "brew-packages upgrade with no brew succeeded"
 sh bin/brew-packages >/dev/null 2>&1 && fail "brew-packages: missing action accepted"
 DRY_RUN=1 sh bin/brew-packages install --bogus >/dev/null 2>&1 && fail "brew-packages: unknown argument accepted"
@@ -581,10 +275,12 @@ ok "brew-packages --dry-run"
 
 # Run the real hook with one disposable link and no macOS settings.
 hook=$(cd "$tmp_home" && pwd -P)/pre-packages
-hook_mise=$(command -v mise) || fail "pre-packages needs mise"
-mkdir -p "$hook/bin" "$hook/home"
+mise_bin=$(command -v mise) || fail "mise is not on PATH"
+mkdir -p "$hook/bin" "$hook/home/.config/mise"
 cp bin/brew-packages "$hook/bin/"
 : >"$hook/Brewfile"
+: >"$hook/Brewfile.project"
+printf '%s\n' 'env = ["project"]' >"$hook/home/.config/mise/miserc.toml"
 hook_run=$(yq -e -p toml -o json -I=0 '.bootstrap.hooks."pre-packages".run' mise.toml) \
   || fail "missing pre-packages hook"
 cat >"$hook/mise.toml" <<EOF
@@ -597,10 +293,11 @@ run = "touch completed"
 EOF
 cat >"$hook/brew" <<'EOF'
 #!/bin/sh
-case "$1 $2" in
-  "bundle check") exit 1 ;;
-  "bundle install") touch attempted; test -f ready ;;
-  *) exit 2 ;;
+set -eu
+case "$*" in
+  "bundle check --no-upgrade --file=$PWD/Brewfile") echo check >>calls; test -f satisfied ;;
+  "bundle install --no-upgrade --file=$PWD/Brewfile") echo install >>calls; test -f ready ;;
+  *) echo "unexpected brew call: $*" >&2; exit 2 ;;
 esac
 EOF
 chmod +x "$hook/brew"
@@ -608,21 +305,25 @@ hook_run() {
   (cd "$hook" && env -i HOME="$hook/home" TERM=xterm-256color PATH=/usr/bin:/bin \
     MISE_CEILING_PATHS="${hook%/*}" MISE_OFFLINE=1 MISE_TASK_RUN_AUTO_INSTALL=false \
     DOTFILES_WORKBREW_BREW="$hook/brew" DOTFILES_HOMEBREW_BREW="$hook/missing" \
-    "$hook_mise" "$@") </dev/null >"$hook/out" 2>&1
+    "$mise_bin" "$@") </dev/null >"$hook/out" 2>&1
 }
 hook_run trust "$hook/mise.toml" || fail "pre-packages trust: $(cat "$hook/out")"
 hook_run bootstrap --yes && fail "bootstrap did not report a brew failure: $(cat "$hook/out")"
-[ -f "$hook/attempted" ] && [ ! -L "$hook/home/linked" ] && [ ! -e "$hook/completed" ] \
+[ "$(cat "$hook/calls")" = "check
+install" ] && [ ! -L "$hook/home/linked" ] && [ ! -e "$hook/completed" ] \
   || fail "bootstrap did not stop at brew: $(cat "$hook/out")"
 touch "$hook/ready"
+: >"$hook/calls"
 hook_run bootstrap --yes && [ -L "$hook/home/linked" ] && [ -f "$hook/completed" ] \
-  || fail "bootstrap retry: $(cat "$hook/out")"
-ok "a failed Brewfile install stops bootstrap until retry"
+  && [ "$(cat "$hook/calls")" = "check
+install" ] || fail "bootstrap retry: $(cat "$hook/out")"
+touch "$hook/satisfied"
+: >"$hook/calls"
+hook_run bootstrap --yes && [ "$(cat "$hook/calls")" = check ] \
+  || fail "satisfied Brewfile should skip installation: $(cat "$hook/out")"
+ok "one Brewfile, failed install, retry and satisfied check"
 
-# update:apps quits LibreWolf before brew replaces its bundle, and reopens it
-# after. It restarts an AeroSpace server whose version differs from its
-# client's. The task text runs the way mise runs it, against stubs that log,
-# so nothing on this Mac quits, opens or upgrades.
+# Exercise AeroSpace version checks against stub processes.
 upd=$tmp_home/update-apps
 mkdir -p "$upd/stubs" "$upd/dotfiles/bin"
 : >"$upd/dotfiles/bin/brew-packages"
@@ -631,15 +332,10 @@ for name in osascript open sh mise; do
   printf '#!/bin/sh\necho "%s $*" >>"$UPD_LOG"\n[ "$UPD_FAIL" != %s ]\n' "$name" "$name" >"$upd/stubs/$name"
 done
 printf '#!/bin/sh\n' >"$upd/stubs/sleep"
-# The pgrep stub finds LibreWolf running on its first UPD_RUNNING_CHECKS calls,
-# and AeroSpace on its first UPD_AS_RUNNING_CHECKS. It logs any other
-# arguments, so a guard that lost -x or named another process fails the log
-# comparison.
 cat >"$upd/stubs/pgrep" <<'EOF'
 #!/bin/sh
 case "$*" in
-  "-xq librewolf") count=$UPD_COUNT limit=$UPD_RUNNING_CHECKS ;;
-  "-xq AeroSpace") count=$UPD_COUNT.as limit=${UPD_AS_RUNNING_CHECKS:-0} ;;
+  "-xq AeroSpace") count=$UPD_COUNT limit=$UPD_AS_RUNNING_CHECKS ;;
   *) echo "pgrep $*" >>"$UPD_LOG"; exit 1 ;;
 esac
 n=$(($(cat "$count" 2>/dev/null || echo 0) + 1))
@@ -656,18 +352,15 @@ echo "AeroSpace.app server version: $UPD_AS_SERVER"
 EOF
 chmod +x "$upd"/stubs/*
 upd_run=$(yq -r '.tasks."update:apps".run' config/mise/config.toml) || fail "update:apps has no run text"
-update_apps() { # $1: how many pgrep calls find LibreWolf running, $2: the stub that fails
+update_aerospace() {
   : >"$upd/log"
-  rm -f "$upd/count" "$upd/count.as"
-  # The task runs from $upd, which holds no mise.toml, like ~. The repo root
-  # would hide a task that never leaves the caller's directory.
+  rm -f "$upd/count"
   (cd "$upd" && PATH=$upd/stubs:/usr/bin:/bin DOTFILES=$upd/dotfiles UPD_LOG=$upd/log UPD_COUNT=$upd/count \
-    UPD_RUNNING_CHECKS=$1 UPD_FAIL=${2:-} /bin/sh -o errexit -c "$upd_run" 2>"$upd/err")
+    UPD_AS_RUNNING_CHECKS=$1 UPD_AS_CLIENT=0.22.2-Beta UPD_AS_SERVER=$2 UPD_FAIL=${3:-} \
+    /bin/sh -o errexit -c "$upd_run" 2>"$upd/err")
 }
-upd_quit='osascript -e with timeout of 30 seconds -e tell application id "net.librewolf.librewolf" to quit -e end timeout'
 # The mise stub logs too, so any mise call fails the log comparisons.
 upd_upgrade="sh $upd/dotfiles/bin/brew-packages upgrade"
-upd_open='open -b net.librewolf.librewolf'
 upd_log_is() { # $1: the run, $2: the log it must have written
   [ "$(cat "$upd/log")" = "$2" ] || fail "update:apps $1 logged:
 $(cat "$upd/log")"
@@ -677,44 +370,8 @@ upd_quiet() { # $1: the run
   return 0
 }
 
-update_apps 0 || fail "update:apps without LibreWolf exited nonzero"
-upd_log_is "without LibreWolf" "$upd_upgrade"
-upd_quiet "without LibreWolf"
-
-update_apps 1 || fail "update:apps with LibreWolf exited nonzero"
-upd_log_is "with LibreWolf" "$upd_quit
-$upd_upgrade
-$upd_open"
-upd_quiet "with LibreWolf"
-
-# A denied Automation prompt fails osascript, and the timeout must still name
-# the problem rather than errexit ending the task with no message.
-for failing in "" osascript; do
-  run="with LibreWolf that never quits${failing:+ and a failing osascript}"
-  update_apps 999 "$failing" && fail "update:apps upgraded $run"
-  upd_log_is "$run" "$upd_quit
-$upd_open"
-  grep -qxF 'update:apps: LibreWolf did not quit; close it and rerun' "$upd/err" \
-    || fail "update:apps $run printed: $(cat "$upd/err")"
-done
-
-update_apps 1 sh && fail "update:apps hid a failed upgrade"
-upd_log_is "with a failed upgrade" "$upd_quit
-$upd_upgrade
-$upd_open"
-
-update_apps 1 open || fail "update:apps failed an upgrade that worked because the reopen failed"
-upd_log_is "with a failed reopen" "$upd_quit
-$upd_upgrade
-$upd_open"
-upd_quiet "with a failed reopen"
-ok "update:apps quits and reopens LibreWolf"
-
 upd_as_quit='osascript -e with timeout of 30 seconds -e tell application id "bobko.aerospace" to quit -e end timeout'
 upd_as_open='open -b bobko.aerospace'
-update_aerospace() { # $1: how many pgrep calls find AeroSpace running, $2: the server version, $3: the stub that fails
-  UPD_AS_RUNNING_CHECKS=$1 UPD_AS_CLIENT=0.22.2-Beta UPD_AS_SERVER=$2 update_apps 0 "${3:-}"
-}
 update_aerospace 1 0.22.2-Beta || fail "update:apps with a current AeroSpace exited nonzero"
 upd_log_is "with a current AeroSpace" "$upd_upgrade"
 upd_quiet "with a current AeroSpace"
@@ -831,10 +488,10 @@ kca_run() {
 }
 kca_export() { kca_run sh bin/keychain-ca export; }
 kca_mise=$(command -v mise) || fail "ca:refresh needs mise"
-cp config/mise/config.work.toml "$kca/.config/mise/config.work.toml"
-kca_refresh() {
-  kca_run MISE_ENV=work MISE_CEILING_PATHS="$kca" MISE_DATA_DIR="$kca/data" MISE_OFFLINE=1 \
-    MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false "$kca_mise" run ca:refresh
+ln -s "$root/config/mise/config.toml" "$kca/.config/mise/config.toml"
+kca_mise_run() {
+  kca_run MISE_CEILING_PATHS="$kca" MISE_DATA_DIR="$kca/data" MISE_OFFLINE=1 \
+    MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false "$kca_mise" "$@"
 }
 kca_files() {
   cmp "$kca/$1.pem" "$kca_dir/extra.pem" || fail "wrong extra CAs after $1"
@@ -859,7 +516,7 @@ if kca_export; then fail "export accepted an edited Lima override"; fi
 cmp "$kca/edited" "$kca_override" || fail "export replaced local Lima settings"
 kca_files first
 : >"$kca/current.pem"
-if kca_refresh; then fail "refresh accepted removal of an edited Lima override"; fi
+if kca_mise_run run ca:refresh; then fail "refresh accepted removal of an edited Lima override"; fi
 grep -q 'override.yaml' "$kca/out" || fail "refresh did not name the override: $(cat "$kca/out")"
 cmp "$kca/edited" "$kca_override" || fail "refresh removed local Lima settings"
 kca_files first
@@ -910,14 +567,15 @@ ln -s project "$kj/latest"
 kj_has() {
   cat "$kj/$1"/keychain-ca-* | cmp - "$kca/$2.pem" || fail "$1 JDK does not trust just $2"
 }
-kj_hook=$(yq -er '.hooks.postinstall' config/mise/config.work.toml) || fail "missing JDK postinstall hook"
+kca_mise_run config get --global hooks.postinstall || fail "missing JDK postinstall hook"
+kj_hook=$(cat "$kca/out")
 kj_java="[{\"name\":\"java\",\"install_path\":\"$kj/global\"}]"
 kca_run MISE_INSTALLED_TOOLS="$kj_java" sh -ec "$kj_hook" || fail "JDK postinstall: $(cat "$kca/out")"
 kj_has global first
 
 cp "$kca/second.pem" "$kca/current.pem"
 touch "$kj/global/reject"
-if kca_refresh; then fail "ca:refresh hid a failed JDK import"; fi
+if kca_mise_run run ca:refresh; then fail "ca:refresh hid a failed JDK import"; fi
 grep -q 'import refused' "$kca/out" || fail "missing keytool failure: $(cat "$kca/out")"
 kca_files second
 grep -q 'colima restart' "$kca/out" || fail "rotation missed the VM restart"
@@ -925,13 +583,13 @@ kj_has global first
 kj_has project second
 [ "$(wc -l <"$kj/project/visits")" -eq 1 ] || fail "ca:refresh repeated a linked JDK"
 rm "$kj/global/reject"
-kca_refresh || fail "ca:refresh retry: $(cat "$kca/out")"
+kca_mise_run run ca:refresh || fail "ca:refresh retry: $(cat "$kca/out")"
 grep -q 'colima restart' "$kca/out" && fail "unchanged CAs requested another restart"
 kj_has global second
 kj_has project second
 
 : >"$kca/current.pem"
-kca_refresh || fail "last CA removal: $(cat "$kca/out")"
+kca_mise_run run ca:refresh || fail "last CA removal: $(cat "$kca/out")"
 kca_files current
 [ ! -e "$kca_override" ] && grep -q 'colima restart' "$kca/out" \
   || fail "last CA removal left the Lima reference or missed the restart"
@@ -975,7 +633,7 @@ case "$1 $2" in
     echo 'ssh-ed25519 AAAAstubhostkey' ;;
 esac
 EOF
-# The installer never loads the overlay's `[env]`, so setup must set it.
+# The installer calls Git setup before mise loads the global environment.
 # SG_GLAB_ADD=taken fails the upload with GitLab's duplicate-key error, and
 # SG_GLAB_ADD=fail with a 401.
 cat >"$sg/brew-tools/glab" <<'EOF'
@@ -1105,10 +763,8 @@ case "$1" in
   -C)
     test "$2" = "$DOTFILES"
     test "$3 $4" = "bootstrap --yes"
-    if grep -q work "$HOME/.config/mise/miserc.toml"; then
-      test -s "$SG_STATE/glab-keys"
-      grep -q '^export$' "$SG_LOG"
-    fi
+    test -s "$SG_STATE/glab-keys"
+    grep -q '^export$' "$SG_LOG"
     brew --prefix
     test -z "${SG_FAIL_BOOTSTRAP:-}" || exit 19
     if [ -z "${SG_NO_LINK:-}" ]; then ln -sf "$DOTFILES/config/ssh/config" "$HOME/.ssh/config"; fi ;;
@@ -1125,7 +781,8 @@ set -eu
 test "$1" = export
 test "$COLIMA_HOME" = "$HOME/.local/share/colima"
 test -d "$COLIMA_HOME"
-for f in mise.toml mise.work.toml mise.personal.toml config/mise/config.toml config/mise/config.work.toml config/mise/config.personal.toml; do
+test "$(wc -l <"$SG_STATE/trusted")" -eq 2
+for f in mise.toml config/mise/config.toml; do
   grep -Fxq "$DOTFILES/$f" "$SG_STATE/trusted"
 done
 echo export >>"$SG_LOG"
@@ -1145,13 +802,9 @@ esac
 EOF
 chmod +x "$sg"/install-stubs/* "$sg/brew-stub"
 
-sg_case() { # $1: case name, $2: the env miserc names, or nothing for no miserc
+sg_case() {
   rm -rf "${sg:?}/$1"
   mkdir -p "$sg/$1/home" "$sg/$1/state"
-  if [ -n "$2" ]; then
-    mkdir -p "$sg/$1/home/.config/mise"
-    printf 'env = ["%s"]\n' "$2" >"$sg/$1/home/.config/mise/miserc.toml"
-  fi
 }
 sg_brews() { # $1: case name, then workbrew, homebrew or both: the brews that exist
   c=$sg/$1
@@ -1204,29 +857,17 @@ sg_rerun_quiet() { # $1: case, then sg_run's arguments
 sg_host=$(hostname)
 mail_domain=@example.invalid
 work_mail=work$mail_domain
-personal_mail=personal$mail_domain
 
-# A personal Mac, fresh: the GitHub key everywhere and no GitLab anything.
-sg_case personal-fresh personal
-h=$sg/personal-fresh/home
-set -- personal-fresh GIT_NAME='Test Person' GIT_EMAIL="$personal_mail" GIT_PROFILES="~/Work=$work_mail"
-before=$(sg_snap personal-fresh)
-sg_run "$@" sh "$root/bin/setup-git" --dry-run || fail "setup-git personal-fresh --dry-run exited nonzero: $(cat "$sg/personal-fresh/out")"
-[ "$(sg_snap personal-fresh)" = "$before" ] || fail "setup-git personal-fresh --dry-run changed files"
-sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git personal-fresh exited nonzero: $(cat "$sg/personal-fresh/out")"
-[ "$(cat "$sg/personal-fresh/state/git_protocol")" = ssh ] || fail "setup-git left GitHub on HTTPS"
-[ -e "$h/.ssh/id_ed25519_gitlab" ] && fail "setup-git personal-fresh made a GitLab key"
-sg_rerun_quiet personal-fresh
-ok "setup-git, a fresh personal Mac"
-
-# The work Mac, fresh: the default identity signs with the GitLab key, and each
-# profile with the key it names, GitHub when it names none.
-sg_case work-fresh work
-h=$sg/work-fresh/home
-set -- work-fresh GIT_NAME='Test Person' GIT_EMAIL="$work_mail" GIT_PROFILES="~/Work=w$mail_domain=gitlab, ~/Personal=p$mail_domain"
-sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git work-fresh exited nonzero: $(cat "$sg/work-fresh/out")"
-sg_rerun_quiet work-fresh
-ok "setup-git, the work Mac fresh, with profiles"
+sg_case fresh
+h=$sg/fresh/home
+set -- fresh GIT_NAME='Test Person' GIT_EMAIL="$work_mail" GIT_PROFILES="~/Work=w$mail_domain=gitlab, ~/Personal=p$mail_domain"
+before=$(sg_snap fresh)
+sg_run "$@" sh "$root/bin/setup-git" --dry-run || fail "setup-git dry run: $(cat "$sg/fresh/out")"
+[ "$(sg_snap fresh)" = "$before" ] || fail "setup-git dry run changed files"
+sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git with profiles: $(cat "$sg/fresh/out")"
+[ "$(cat "$sg/fresh/state/git_protocol")" = ssh ] || fail "setup-git left GitHub on HTTPS"
+sg_rerun_quiet fresh
+ok "setup-git with both forges and profiles"
 
 sg_refuse() {
   before=$(sg_snap "$1")
@@ -1237,30 +878,28 @@ sg_refuse() {
     || fail "setup-git changed files or contacted a forge before refusing $*"
 }
 for refusal in \
-  ":~/W=w$mail_domain=gitlab" \
-  "personal:~/W=w$mail_domain=gitlab" \
-  "work:~/Local=w$mail_domain" \
-  "work:~/One=w$mail_domain,~/ONE=w$mail_domain" \
-  "work:~/Ok=o$mail_domain,~/W=w$mail_domain=bitbucket" \
-  "work:~/Ok=o$mail_domain," \
-  "work:~/W=w$mail_domain=github=x" \
-  'work:~/W=bad'
+  "~/Local=w$mail_domain" \
+  "~/One=w$mail_domain,~/ONE=w$mail_domain" \
+  "~/Ok=o$mail_domain,~/W=w$mail_domain=bitbucket" \
+  "~/Ok=o$mail_domain," \
+  "~/W=w$mail_domain=github=x" \
+  '~/W=bad'
 do
-  sg_case refusal "${refusal%%:*}"
-  sg_refuse refusal GIT_NAME=Test GIT_EMAIL="e$mail_domain" GIT_PROFILES="${refusal#*:}"
+  sg_case refusal
+  sg_refuse refusal GIT_NAME=Test GIT_EMAIL="e$mail_domain" GIT_PROFILES="$refusal"
 done
 ok "setup-git refusals"
 
-sg_refuse work-fresh GIT_PROFILES="~/Other/work=w$mail_domain=gitlab"
-sg_refuse work-fresh GIT_PROFILES="~/Work=other$mail_domain=gitlab"
-sg_refuse work-fresh GIT_PROFILES="~/Work=w$mail_domain=github"
-sg_rerun_quiet work-fresh GIT_PROFILES="$h/work/=w$mail_domain=gitlab"
-sg_run work-fresh GIT_PROFILES="~/Later=l$mail_domain=github" sh "$root/bin/setup-git" \
-  || fail "setup-git could not add a profile: $(cat "$sg/work-fresh/out")"
-sg_rerun_quiet work-fresh GIT_PROFILES="~/later/=l$mail_domain"
+sg_refuse fresh GIT_PROFILES="~/Other/work=w$mail_domain=gitlab"
+sg_refuse fresh GIT_PROFILES="~/Work=other$mail_domain=gitlab"
+sg_refuse fresh GIT_PROFILES="~/Work=w$mail_domain=github"
+sg_rerun_quiet fresh GIT_PROFILES="$h/work/=w$mail_domain=gitlab"
+sg_run fresh GIT_PROFILES="~/Later=l$mail_domain=github" sh "$root/bin/setup-git" \
+  || fail "setup-git could not add a profile: $(cat "$sg/fresh/out")"
+sg_rerun_quiet fresh GIT_PROFILES="~/later/=l$mail_domain"
 ok "setup-git, profile additions and conflicts across runs"
 
-sg_case partial work
+sg_case partial
 mkdir -p "$sg/partial/home/.ssh"
 printf 'existing public half\n' >"$sg/partial/home/.ssh/id_ed25519_gitlab.pub"
 sg_refuse partial GIT_NAME=Test GIT_EMAIL="$work_mail"
@@ -1270,7 +909,7 @@ ok "setup-git protects a partial key pair"
 # duplicate included. The list check reads the whole account, so a duplicate
 # can only be this key on another account.
 for refusal in 'taken:has already been taken' 'fail:401 Unauthorized'; do
-  sg_case upload work
+  sg_case upload
   sg_run upload GIT_NAME=Test GIT_EMAIL="$work_mail" SG_GLAB_ADD="${refusal%%:*}" sh "$root/bin/setup-git" \
     && fail "setup-git passed a GitLab upload refused with '${refusal#*:}'"
   grep -qxF "glab ssh-key add $sg/upload/home/.ssh/id_ed25519_gitlab.pub --title $sg_host --usage-type auth_and_signing" \
@@ -1311,35 +950,34 @@ sg_git "$sg/source" init -q
 sg_git "$sg/source" add .
 sg_git "$sg/source" -c user.name=Test -c user.email="$work_mail" commit -qm fixture
 
-sg_case no-terminal work
+sg_case no-terminal
 sg_install no-terminal SG_MANUAL=1 && fail "installer skipped the developer tools wait"
 grep -qi 'Command Line Tools' "$c/out" && grep -Fq '/bin/bash -c "$(curl -fsSL ' "$c/out" \
   && [ ! -e "$c/state/placeholder" ] && [ ! -s "$c/log" ] \
   || fail "installer did not stop cleanly before downloads: $(cat "$c/out")"
 ok "installer requires a terminal for the manual developer tools wait"
 
-sg_case dry ""
-sg_install dry DOTFILES_WORK=1 SG_ARGS=--dry-run || fail "installer dry run: $(cat "$c/out")"
+sg_case dry
+sg_install dry SG_ARGS=--dry-run || fail "installer dry run: $(cat "$c/out")"
 [ ! -s "$c/log" ] && [ ! -e "$c/state/approved" ] && [ ! -e "$c/clone" ] && [ -z "$(sg_snap dry)" ] \
   && grep -q 'bin/setup-git' "$c/out" && grep -q 'bootstrap --yes' "$c/out" \
   || fail "installer dry run changed state or omitted Git setup or bootstrap"
-sg_install dry DOTFILES_WORK=1 SG_ARGS='--dry-run --bogus' && fail "installer accepted extra arguments"
+sg_install dry SG_ARGS='--dry-run --bogus' && fail "installer accepted extra arguments"
 ok "installer dry run leaves the home and checkout untouched"
 
-sg_case install-personal ""
-sg_brews install-personal homebrew
-sg_install install-personal DOTFILES_WORK=0 GIT_NAME=Test GIT_EMAIL="$personal_mail" SG_META_FAIL=1 \
+sg_case install-homebrew
+sg_brews install-homebrew homebrew
+sg_install install-homebrew GIT_NAME=Test GIT_EMAIL="$work_mail" SG_META_FAIL=1 \
   && fail "installer ignored failure to fetch GitHub host keys"
 grep -q '^gh api meta' "$c/log" && ! grep -q '^mise ' "$c/log" \
   || fail "installer continued without GitHub host keys: $(cat "$c/out")"
-sg_install install-personal || fail "installer with Homebrew: $(cat "$c/out")"
-grep -q '^homebrew --prefix' "$c/log" && ! grep -Eq '^glab |^export$' "$c/log" \
-  && [ ! -e "$c/home/.ssh/id_ed25519_gitlab" ] && [ ! -e "$c/home/.local/share/colima" ] \
-  || fail "personal installer used the wrong brew or ran work setup"
+sg_install install-homebrew || fail "installer with Homebrew: $(cat "$c/out")"
+grep -q '^homebrew --prefix' "$c/log" && grep -q '^export$' "$c/log" \
+  || fail "installer did not use Homebrew or export certificates"
 ok "installer with Homebrew retries GitHub host key setup"
 
-sg_case refused ""
-sg_install refused DOTFILES_WORK=1 GIT_NAME=Test GIT_EMAIL="$work_mail" SG_GLAB_ADD=fail \
+sg_case refused
+sg_install refused GIT_NAME=Test GIT_EMAIL="$work_mail" SG_GLAB_ADD=fail \
   && fail "installer ignored a refused GitLab upload"
 grep -q '^glab ssh-key add ' "$c/log" && grep -q 'setup-git' "$c/out" && grep -q 'sh install.sh' "$c/out" \
   && [ -d "$c/clone/.git" ] && [ ! -e "$c/home/.gitconfig-local" ] \
@@ -1347,16 +985,16 @@ grep -q '^glab ssh-key add ' "$c/log" && grep -q 'setup-git' "$c/out" && grep -q
   || fail "installer did not stop at Git setup with a local retry: $(cat "$c/out")"
 ok "installer stops on refused registration after cloning"
 
-sg_case scopes personal
-sg_install scopes GIT_NAME=Test GIT_EMAIL="$personal_mail" SG_SCOPE=both \
+sg_case scopes
+sg_install scopes GIT_NAME=Test GIT_EMAIL="$work_mail" SG_SCOPE=both \
   && fail "installer repeated a refused GitHub permission retry"
 [ "$(grep -c '^gh auth refresh' "$c/log")" = 1 ] && [ ! -e "$c/home/.gitconfig-local" ] \
   || fail "installer did not stop after one GitHub permission retry"
 
-sg_case install-work ""
-sg_brews install-work workbrew homebrew
+sg_case install-workbrew
+sg_brews install-workbrew workbrew homebrew
 # Return finishes the manual install. The next three lines answer Git setup.
-if sg_install install-work DOTFILES_WORK=1 SG_MANUAL=1 SG_SCOPE=1 SG_FAIL_BOOTSTRAP=1 SG_INPUT="
+if sg_install install-workbrew SG_MANUAL=1 SG_SCOPE=1 SG_FAIL_BOOTSTRAP=1 SG_INPUT="
 Test
 $work_mail
 
@@ -1379,7 +1017,7 @@ case "$(sg_git "$c/clone" remote get-url origin)" in
 esac
 sg_git "$c/clone" remote set-url origin https://example.invalid/other.git
 sg_retry() {
-  sg_install install-work "$@" || fail "installer retry: $(cat "$c/out")"
+  sg_install install-workbrew "$@" || fail "installer retry: $(cat "$c/out")"
   if grep -Eq '^pull|^curl |^clone https:|auth (login|refresh)|ssh-key add|^ssh-|gh config set' "$c/log"; then
     fail "installer retry repeated setup"
   fi
@@ -1391,32 +1029,18 @@ grep -q '^clone git@' "$c/log" && fail "installer attempted tracker before SSH l
 sg_retry SG_TRACKER_FAIL=1 SG_INPUT=
 grep -q '^clone git@' "$c/log" && grep -q 'scratch' "$c/out" && [ ! -e "$c/clone/.scratch" ] \
   || fail "installer did not report tracker failure"
-before=$(sg_snap install-work)
+mkdir -p "$c/home/.config/mise/conf.d"
+printf '%s\n' '[settings]' 'jobs = 2' >"$c/home/.config/mise/miserc.toml"
+printf '%s\n' '[tasks."post-update:fixture"]' 'run = "exit 99"' >"$c/local.toml"
+ln -s "$c/local.toml" "$c/home/.config/mise/conf.d/local.toml"
+before=$(sg_snap install-workbrew)
 sg_retry
-[ -d "$c/clone/.scratch/.git" ] && [ "$(sg_snap install-work)" = "$before" ] \
+[ -d "$c/clone/.scratch/.git" ] && [ "$(readlink "$c/home/.config/mise/conf.d/local.toml")" = "$c/local.toml" ] \
+  && [ "$(sg_snap install-workbrew)" = "$before" ] \
   || fail "tracker retry failed or changed the existing setup"
 sg_retry
 grep -q '^clone ' "$c/log" && fail "installer repeated a successful clone"
 ok "installer reuses Git setup and retries only the missing tracker after SSH setup"
-
-# miserc is the one answer to which Mac this is. DOTFILES_WORK only seeds it,
-# so one that contradicts it, a miserc env naming neither or both, or a DOTFILES_WORK
-# that is neither 1 nor 0 stops the installer before the password prompt.
-for conflict in \
-  'personal:DOTFILES_WORK=1' \
-  'work:DOTFILES_WORK=0' \
-  'other:DOTFILES_WORK=1' \
-  'work", "personal:DOTFILES_WORK=1' \
-  ':DOTFILES_WORK=yes'
-do
-  miserc_env=${conflict%%:*} rest=${conflict#*:}
-  sg_case install-conflict "$miserc_env"
-  before=$(sg_snap install-conflict)
-  sg_install install-conflict "$rest" && fail "installer accepted $conflict"
-  [ ! -e "$c/state/approved" ] && [ "$(sg_snap install-conflict)" = "$before" ] \
-    || fail "installer changed files or requested sudo before refusing $conflict"
-done
-ok "install.sh, miserc decides the env"
 
 # The shell, started for real. Grepping a config file for the line that was
 # supposed to set something proves a string is present; `setopt` in a loaded
@@ -1443,10 +1067,7 @@ if command -v zsh >/dev/null 2>&1; then
   # rather than left to whoever ran `mise run check`.
   mise_state=$zsh_home/.local/state/mise
   if command -v mise >/dev/null 2>&1; then
-    # Recorded per directory and it does not cascade, so this covers the repo
-    # root and nothing under it. install.sh names the two configs in
-    # config/mise as well; this HOME links neither, so the probe never loads
-    # them. Captured because mise reports success on stderr too.
+    # This shell loads only the repo file.
     trust_out=$(HOME=$zsh_home MISE_STATE_DIR=$mise_state MISE_CEILING_PATHS=$mise_ceiling \
       mise trust "$root/mise.toml" 2>&1) \
       || fail "mise trust failed against the probe's HOME: $trust_out"
@@ -1669,17 +1290,10 @@ fi
 # file through the symlink, whether the include fires and whether the profile
 # pattern matches are the three things that actually break.
 if command -v git >/dev/null 2>&1; then
-  # The homes the setup-git runs above wrote, so git resolves the identity
-  # setup-git actually produces. git matches a profile's gitdir pattern against
-  # the resolved /private/var path. mktemp hands back /var/..., so both homes
-  # are physical paths, or a logical ~ would miss.
-  git_home=$sg/personal-fresh/home
-  git_work_home=$sg/work-fresh/home
-  for h in "$git_home" "$git_work_home"; do
-    mkdir -p "$h/.config" "$h/Work/repo" "$h/Personal/repo" "$h/Other/repo" "$h/LATER/repo"
-    # A directory symlink, exactly as the [dotfiles] row spells it.
-    ln -s "$root/config/git" "$h/.config/git"
-  done
+  # Git matches profile paths against the physical path under `/private/var`.
+  git_home=$sg/fresh/home
+  mkdir -p "$git_home/.config" "$git_home/Work/repo" "$git_home/Personal/repo" "$git_home/Other/repo" "$git_home/LATER/repo"
+  ln -s "$root/config/git" "$git_home/.config/git"
 
   # Keep the caller's Git and XDG settings out of the answers.
   git_at() { # $1: the HOME to run in, then git's arguments
@@ -1732,7 +1346,7 @@ if command -v git >/dev/null 2>&1; then
     'delta.line-numbers-plus-style=#449dab' \
     'delta.line-numbers-zero-style=#3b4261' \
     'user.name=Test Person' \
-    "user.email=$personal_mail" \
+    "user.email=$work_mail" \
     'commit.gpgsign=true'
   do
     printf '%s\n' "$resolved" | grep -qxF -- "$kv" || fail "git: $kv did not resolve"
@@ -1770,12 +1384,10 @@ if command -v git >/dev/null 2>&1; then
       [ "$(git_at "$1" -C "$1/$2" config --bool commit.gpgsign)" = true ] \
       || fail "git: SSH signing is not enabled in ~/$2"
   }
-  identity_is "$git_home" Work/repo "$work_mail" id_ed25519_github .gitconfig-work
-  identity_is "$git_home" Personal/repo "$personal_mail" id_ed25519_github .gitconfig-local
-  identity_is "$git_work_home" Work/repo "w$mail_domain" id_ed25519_gitlab .gitconfig-work
-  identity_is "$git_work_home" Personal/repo "p$mail_domain" id_ed25519_github .gitconfig-personal
-  identity_is "$git_work_home" LATER/repo "l$mail_domain" id_ed25519_github .gitconfig-later
-  identity_is "$git_work_home" Other/repo "$work_mail" id_ed25519_gitlab .gitconfig-local
+  identity_is "$git_home" Work/repo "w$mail_domain" id_ed25519_gitlab .gitconfig-work
+  identity_is "$git_home" Personal/repo "p$mail_domain" id_ed25519_github .gitconfig-personal
+  identity_is "$git_home" LATER/repo "l$mail_domain" id_ed25519_github .gitconfig-later
+  identity_is "$git_home" Other/repo "$work_mail" id_ed25519_gitlab .gitconfig-local
 
   # The row is a directory symlink for one reason: it carries config/git/ignore
   # to ~/.config/git/ignore, and no other probe here would notice its absence.
@@ -1895,9 +1507,7 @@ ok "ssh host stanzas"
 # Tracked config files, through one probe. Each names dotted paths and the value
 # it expects, so a missing path and a changed value fail separately.
 #
-# A numeric segment indexes a list. pi's package source sits under one, and
-# without indexing that assertion would have to be dropped: a dropped
-# assertion is how the yazi theme shipped with every glyph missing.
+# A numeric segment indexes a list.
 #
 # The fourth argument names paths that must not resolve at all. Absence is its
 # own assertion and the expected-value map cannot make it, because a missing
@@ -2427,9 +2037,7 @@ EOF
 chmod +x "$cc/stubs/claude"
 cc_run=$(yq -p toml -o json mise.toml | yq -r '.tasks."setup-claude".run' | sed "s|{{ config_root }}|$root|g") \
   || fail "setup-claude has no run text"
-# The merge gets jq's own directory on PATH, never mise's shims. Under the
-# temp HOME a shim cannot read the caller's mise trust, so it refuses this
-# repo's mise.work.toml and jq never runs.
+# A shim would consult the caller's mise trust before it could run `jq`.
 cc_shims=${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims
 cc_jq=$(PATH=$(printf '%s\n' "$PATH" | tr : '\n' | grep -Fvx "$cc_shims" | paste -sd : -); command -v jq) \
   || fail "setup-claude: no jq on PATH outside $cc_shims"
@@ -2478,9 +2086,9 @@ ok "setup-claude"
 # PATH, so the deny check fails at once and makes no model call. The task must
 # still pass and only warn. jq gets a directory of its own, because brew's
 # bin directory holds a real claude.
-ccw_run=$(yq -p toml -o json mise.work.toml | yq -r '.tasks."setup-claude:work".run // ""' | sed "s|{{ config_root }}|$root|g") \
-  || fail "setup-claude:work's run text could not be read from mise.work.toml"
-[ -n "$ccw_run" ] || fail "setup-claude:work has no run text in mise.work.toml"
+ccw_run=$(yq -p toml -o json mise.toml | yq -r '.tasks."setup-claude:work".run // ""' | sed "s|{{ config_root }}|$root|g") \
+  || fail "setup-claude:work's run text could not be read from mise.toml"
+[ -n "$ccw_run" ] || fail "setup-claude:work has no run text in mise.toml"
 mkdir -p "$cc/jq-only"
 ln -sf "$cc_jq" "$cc/jq-only/jq"
 setup_claude_work() {
@@ -2800,8 +2408,8 @@ ok "check-cursor"
 
 # setup-cursor's run text, run as mise runs it, against the same stubs. A
 # fresh HOME gets the fragment, then the check warns on the missing mode.
-chk_setup=$(yq -p toml -o json mise.work.toml | yq -r '.tasks."setup-cursor".run // ""' | sed "s|{{ config_root }}|$root|g")
-[ -n "$chk_setup" ] || fail "setup-cursor: mise.work.toml has no run text for it"
+chk_setup=$(yq -p toml -o json mise.toml | yq -r '.tasks."setup-cursor".run // ""' | sed "s|{{ config_root }}|$root|g")
+[ -n "$chk_setup" ] || fail "setup-cursor: mise.toml has no run text for it"
 chk_setup_run() {
   HOME=$chk/home PATH=$chk_cask:$chk/jq:/usr/bin:/bin MERGE_CURSOR_MANAGED_DIR=$chk/managed \
     sh -o errexit -c "$chk_setup" >"$chk/out" 2>"$chk/err"
@@ -3037,217 +2645,10 @@ env XDG_STATE_HOME="$sl/state" US_LOG="$sl/us/log" US_WS="$us_ws" PATH="$sl/us:$
   || fail "usage.sh --sidebar with nothing known reported: $(cat "$sl/us/log.herdr")"
 ok "claude usage in herdr's sidebar"
 
-# pi's settings. The provider and model are the pair that decides whether a
-# fresh Mac's first `pi` opens on a working model or on a login error, so both
-# are asserted by name; they flip together the day there is a ChatGPT
-# subscription. The pinned source is the whole point of tracking `packages`:
-# someone else's skills land on this machine only when the tag here moves.
-#
-# `enableInstallTelemetry` is asserted although nothing in this repo sets it by
-# hand, because pi writes this file itself from /settings and a toggle there
-# would put the vendor ping back with nothing else to notice it.
-# `defaultThinkingLevel` is deliberately left out for the mirror-image reason:
-# changing it from /thinking is ordinary use and should not turn this red.
-#
-# The three empty arrays are load-bearing and read backwards. In pi 0.85.1 an
-# absent key loads everything that type; an empty array is the only way to say
-# none (`applyPackageFilter`, "Empty array explicitly disables all resources of
-# this type"). Dropping them would install a third party's extensions, which are
-# executable, on the next bootstrap.
-probe_yaml "pi settings" home/.pi/agent/settings.json '{
-  "theme": "Tokyo Night",
-  "defaultProvider": "openai",
-  "defaultModel": "gpt-5.6-terra",
-  "enableInstallTelemetry": false,
-  "packages.0.source": "git:github.com/mattpocock/skills@v1.2.3",
-  "packages.0.extensions": [],
-  "packages.0.prompts": [],
-  "packages.0.themes": []
-}'
-
-# The same pinned source, twice: `setup-agents:pi` installs it and these
-# settings declare it. Bumping one and not the other leaves pi loading skills it
-# was not told about, which is the thing the pin exists to prevent.
-SRC=$(printf '%s' "$global_personal_json" | yq -r '.tasks."setup-agents:pi".run') \
-WANT=$(yq -p yaml -o json home/.pi/agent/settings.json | yq -r '.packages[0].source') \
-python3 - <<'PISRC' || fail "pi skills pin"
-import sys, os, re
-
-run = os.environ["SRC"]
-want = os.environ["WANT"]
-installed = re.findall(r"^\s*pi install (\S+)", run, flags=re.M)
-if installed != [want]:
-    print(f"  setup-agents:pi runs `pi install` on {installed}, but pi's settings "
-          f"pin {want!r}", file=sys.stderr)
-    sys.exit(1)
-PISRC
-ok "pi skills pin"
-
-# The clean filter, asserted where it actually runs rather than in the worktree.
-# Reading this file for the absence of lastChangelogVersion would be red forever
-# on any machine that uses pi: ~/.pi/agent/settings.json is a symlink to it, pi
-# writes the key through the link on every update, and the filter strips it on
-# commit without touching the worktree. So the key comes back and stays.
-#
-# What matters is the filter working, so that is what is asserted: the
-# attribute is still wired in .gitattributes, and the blob git stored carries no
-# key. Before the first commit of this file there is no blob, which is the one
-# case that has nothing to say rather than something to hide.
-if git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
-  attr=$(git -C "$root" check-attr filter -- home/.pi/agent/settings.json)
-  case "$attr" in
-    *": filter: pi-settings") ;;
-    *) fail "pi clean filter: .gitattributes no longer names the filter for pi's settings ($attr)" ;;
-  esac
-  # Repo-local by design: a --global write would land in the tracked git config.
-  # [tasks.bootstrap] registers it, so a clone that has not bootstrapped yet is
-  # a warning and not a failure, the way ~/.gitconfig is above.
-  if [ -z "$(git -C "$root" config --get filter.pi-settings.clean || true)" ]; then
-    printf 'warn filter.pi-settings.clean is not registered in this clone; run mise run bootstrap\n'
-  fi
-  if git -C "$root" cat-file -e HEAD:home/.pi/agent/settings.json 2>/dev/null; then
-    git -C "$root" show HEAD:home/.pi/agent/settings.json \
-      | python3 -c 'import json,sys; sys.exit(1 if "lastChangelogVersion" in json.load(sys.stdin) else 0)' \
-      || fail "pi clean filter: the committed settings carry lastChangelogVersion"
-  else
-    printf 'skip pi clean filter blob: pi settings are not committed yet\n'
-  fi
-  ok "pi clean filter"
-else
-  printf 'skip pi clean filter: not a git checkout\n'
-fi
-
-# pi's theme, vendored byte-for-byte from folke/tokyonight.nvim at
-# extras/pi/tokyonight_night.json and owned from here on. No refresh task: a
-# colour file has no upstream fixes worth chasing.
-#
-# The name is "Tokyo Night", not the file's stem. pi registers a custom theme
-# under the `name` inside the JSON and ignores the filename, so the settings key
-# has to carry that string; upstream names only the other three variants after
-# themselves. The two are asserted equal below, which is the assertion that
-# actually decides whether pi opens themed or on its default.
-#
-# userMessageBg is what separates Night from Storm and Moon, and bashMode is the
-# last key in the file, so a truncated fetch cannot pass. The repo has shipped a
-# theme through a markdown converter with every glyph dropped once already.
-probe_yaml "pi theme" home/.pi/agent/themes/tokyonight_night.json '{
-  "name": "Tokyo Night",
-  "colors.accent": "#7aa2f7",
-  "colors.userMessageBg": "#16161e",
-  "colors.bashMode": "#ff9e64"
-}'
-
-# The count and the cross-file link, neither of which probe_yaml can say. The
-# names are pi 0.85.1's own required set out of modes/interactive/theme/
-# theme-json.js; a theme missing one loads as an error, not a fallback. Names
-# rather than a count, so a misspelled token cannot pass by keeping the total
-# right, and the five pi marks optional are allowed rather than demanded.
-SETTINGS=$(yq -p yaml -o json home/.pi/agent/settings.json) \
-THEME=$(yq -p yaml -o json home/.pi/agent/themes/tokyonight_night.json) \
-python3 - <<'PITHEME' || fail "pi theme tokens"
-import sys, os, json
-
-REQUIRED = set("""
-accent border borderAccent borderMuted success error warning muted dim text
-thinkingText selectedBg userMessageBg userMessageText customMessageBg
-customMessageText customMessageLabel toolPendingBg toolSuccessBg toolErrorBg
-toolTitle toolOutput mdHeading mdLink mdLinkUrl mdCode mdCodeBlock
-mdCodeBlockBorder mdQuote mdQuoteBorder mdHr mdListBullet toolDiffAdded
-toolDiffRemoved toolDiffContext syntaxComment syntaxKeyword syntaxFunction
-syntaxVariable syntaxString syntaxNumber syntaxType syntaxOperator
-syntaxPunctuation thinkingOff thinkingMinimal thinkingLow thinkingMedium
-thinkingHigh thinkingXhigh bashMode
-""".split())
-OPTIONAL = {"scrollbarTrack", "scrollbarThumb", "searchMatchBg",
-            "searchMatchText", "thinkingMax"}
-
-theme = json.loads(os.environ["THEME"])
-settings = json.loads(os.environ["SETTINGS"])
-errs = []
-
-got = set(theme.get("colors", {}))
-for name in sorted(REQUIRED - got):
-    errs.append(f"the theme is missing the required colour token {name}")
-# Anything pi does not know is a typo in a required name or a token from a
-# newer pi, and either way the file stopped being the port that was vendored.
-for name in sorted(got - REQUIRED - OPTIONAL):
-    errs.append(f"the theme carries {name}, which pi 0.85.1 does not define")
-
-want = settings.get("theme")
-if want != theme.get("name"):
-    errs.append(f"settings ask for theme {want!r}, but the tracked theme is named "
-                f"{theme.get('name')!r}; pi resolves by name and would fall back")
-
-for e in errs:
-    print("  " + e, file=sys.stderr)
-sys.exit(1 if errs else 0)
-PITHEME
-ok "pi theme tokens"
-
-# The bridge extension names three strings it does not own: two pi event names
-# and herdr's event channel. Rename any of them upstream and the file still
-# loads, still parses and quietly does nothing, which is the one failure that
-# reading the file can never catch. So read them back out of the installed pi
-# and the installed herdr. Proving it really emits needs a pi TUI inside a herdr
-# pane, which a shell script cannot stand up; that half is verified by hand.
-# The manifest shape probe already fails on a [dotfiles] source that is gone,
-# so this one only has to care about what is inside the file.
-bridge=home/.pi/agent/extensions/herdr-blocked-bridge.ts
-for name in ui_prompt_start ui_prompt_end herdr:blocked; do
-  grep -q "$name" "$bridge" || fail "$bridge names no $name"
-done
-
-if command -v pi >/dev/null 2>&1; then
-  # The bin is a shim several symlinks deep; the package root is what holds the
-  # compiled event names, and it is whatever the shim finally resolves into.
-  pi_bin=$(readlink -f "$(command -v pi)" 2>/dev/null) || pi_bin=
-  pi_root=${pi_bin%/dist/*}
-  if [ -n "$pi_bin" ] && [ -d "$pi_root/dist/core" ]; then
-    for name in ui_prompt_start ui_prompt_end; do
-      grep -rq "$name" "$pi_root/dist/core" \
-        || fail "the installed pi emits no $name, so the bridge would load and do nothing"
-    done
-    ok "pi blocked bridge names"
-  else
-    printf 'skip pi blocked bridge names: no package root under %s\n' "$(command -v pi)"
-  fi
-else
-  printf 'skip pi blocked bridge names: pi is not on PATH\n'
-fi
-
-# An overlay's tools exist only where the overlay loads. MISE_ENV is the
-# documented switch, and miserc.toml is what install.sh actually writes;
-# that file sets MISE_ENV for mise itself and is invisible as a variable
-# here, so both are consulted.
-env_loads() {
-  case "${MISE_ENV:-}" in *"$1"*) return 0 ;; esac
-  grep -qs "^env *=.*\"$1\"" "${XDG_CONFIG_HOME:-$HOME/.config}/mise/miserc.toml"
-}
 # herdr runs on every Mac. A leftover mise shim can still be on PATH and fail
 # on every call, so the checks below ask whether herdr runs, not whether it
 # is found.
 herdr_runs() { herdr --version >/dev/null 2>&1; }
-
-# herdr's own pi extension is the listener on the other end. It is
-# herdr-managed and untracked, so the only honest source for the channel name
-# is what `herdr integration install pi` writes. Into $tmp_home, which the trap
-# above already cleans up, and it refuses a HOME with no extensions directory.
-# A Mac without pi never runs that install, so it has nothing to check.
-if ! command -v pi >/dev/null 2>&1; then
-  printf 'skip herdr blocked listener: pi is not on PATH\n'
-elif herdr_runs; then
-  herdr_pi=$tmp_home/herdr-pi
-  mkdir -p "$herdr_pi/.pi/agent/extensions"
-  if HOME=$herdr_pi herdr integration install pi >/dev/null 2>&1; then
-    grep -rq "herdr:blocked" "$herdr_pi/.pi/agent/extensions" \
-      || fail "the installed herdr listens for no herdr:blocked, so the bridge would emit into nothing"
-    ok "herdr blocked listener"
-  else
-    printf 'skip herdr blocked listener: herdr integration install pi failed here\n'
-  fi
-else
-  printf 'skip herdr blocked listener: herdr does not run here\n'
-fi
 
 # herdr's config, validated by herdr rather than by this script. `config check`
 # has no path argument and reads $XDG_CONFIG_HOME/herdr/config.toml, so the
@@ -3265,7 +2666,7 @@ if herdr_runs; then
   fi
   ok "herdr config check"
 else
-  fail "herdr does not run here, and the shared Brewfile installs it on every Mac"
+  fail "herdr does not run here"
 fi
 
 # The six Plannotator keys, by command name. `config check` passes a file whose
@@ -3623,7 +3024,7 @@ ok "aerospace config"
 # point, such as <U+F4BC>. The other stubs log their arguments, print the
 # case's fixture and exit with its code.
 bar_dir=config/sketchybar
-[ -x /opt/homebrew/bin/bash ] || fail "bar: /opt/homebrew/bin/bash is missing; the shared Brewfile installs it"
+[ -x /opt/homebrew/bin/bash ] || fail "bar: /opt/homebrew/bin/bash is missing; the Brewfile installs it"
 for f in $bar_dir/sketchybarrc $bar_dir/plugins/*; do
   [ "$(head -n 1 "$f")" = '#!/opt/homebrew/bin/bash' ] \
     || fail "bar: $f does not start with #!/opt/homebrew/bin/bash"
@@ -4141,7 +3542,6 @@ bar_reset
 BAR_SENDER=aerospace_focus_change bar_run "popups, focus moved" plugins/review.sh review.close close
 bar_log_is "$(bar_line --set review.gitlab popup.drawing=off --set review.github popup.drawing=off)"
 
-# A personal Mac has no glab at all.
 bar_reset
 mv "$bar_brew_bin/glab" "$bar/glab.away"
 bar_run "gitlab chip, no glab" plugins/review.sh review.gitlab gitlab
@@ -4372,65 +3772,20 @@ sys.exit(1 if errs else 0)
 GHOSTTY
   ok "ghostty config"
 else
-  printf 'skip ghostty config: no Ghostty binary on PATH or in /Applications\n'
+  fail "ghostty config: no Ghostty binary on PATH or in /Applications"
 fi
 
-# The real parser, when a mise exists. It has no value as a pass/fail gate
-# unless it can reach one.
-#
-# HOME is a temp directory, the way every other dry run above takes one. With
-# the real HOME the dotfiles phase refuses to overwrite whatever already sits
-# at a target and the run ends there, so the probe graded this laptop rather
-# than the manifest and went redder with every row an area added. Against a
-# fresh HOME the plan runs to the final hooks, which is the first time mise
-# itself reaches the defaults, tools, task and hook phases here. The refusal
-# is still worth knowing before a first bootstrap, so it is the warning below.
-if command -v mise >/dev/null 2>&1; then
-  # Inside $tmp_home so the trap above already cleans it up.
-  mise_home=$tmp_home/mise-home
-  mkdir -p "$mise_home"
-  # HOME alone does not make it fresh. .zshenv exports XDG_CONFIG_HOME as an
-  # absolute path, so both runs below would inherit the caller's and read the
-  # real ~/.config/mise/config.toml through it. Measured: with it set,
-  # `mise config ls` lists that file and all 30 of its tools. Unset for the
-  # same reason the bat probe unsets it. Unsetting it is not enough on its own,
-  # since mise still finds the same file by searching the clone's parents, so
-  # both runs also take the ceiling set at the top of this file.
-  #
-  # MISE_TRUSTED_CONFIG_PATHS goes with it. This repo does not grant trust
-  # through that variable, and inherited it would grant trust anyway: an
-  # untrusted temp HOME exits 1 without it and 0 with it, which is exactly the
-  # mutation the trust call below has to stay honest about.
-  #
-  # The same trust install.sh grants, pinned into the temp HOME for the reason
-  # the zsh probe pins it: MISE_STATE_DIR outranks both HOME and an inherited
-  # XDG_STATE_HOME. Untrusted, the dry run exits 1 on the manifest it never
-  # read, so a missing grant cannot become a pass that asserted nothing.
-  dry_state=$mise_home/.local/state/mise
-  dry_trust=$(unset XDG_CONFIG_HOME MISE_TRUSTED_CONFIG_PATHS
-              HOME=$mise_home MISE_STATE_DIR=$dry_state MISE_CEILING_PATHS=$mise_ceiling \
-                mise trust "$root/mise.toml" 2>&1) \
-    || fail "mise trust failed against the dry run's HOME: $dry_trust"
-  # mise writes the plan to stderr, three hundred lines of it against this
-  # manifest, so both streams are captured and printed only on a failure.
-  plan=$(unset XDG_CONFIG_HOME MISE_TRUSTED_CONFIG_PATHS
-         HOME=$mise_home MISE_STATE_DIR=$dry_state MISE_CEILING_PATHS=$mise_ceiling \
-           mise bootstrap --dry-run 2>&1) || {
-    printf '%s\n' "$plan" >&2
-    fail "mise bootstrap --dry-run"
-  }
-  # The exit code alone does not say how far the run got, and the plan is now
-  # hidden on success, so a mise that stopped early would look identical to one
-  # that finished. This is the last phase header mise prints, and reaching it is
-  # the whole reason the HOME above is a temp directory. A grep for package
-  # names was the other candidate and lost: it echoed an assertion made
-  # elsewhere, while this one is about truncation and nothing else asserts it.
-  printf '%s\n' "$plan" | grep -q '^mise bootstrap: final hooks$' \
-    || fail "mise bootstrap --dry-run stopped before the final hooks"
-  ok "mise bootstrap --dry-run"
-else
-  printf 'skip mise bootstrap --dry-run: mise is not on PATH\n'
-fi
+mise_home=$tmp_home/mise-home
+mkdir -p "$mise_home"
+rehearse() {
+  env -i HOME="$mise_home" PATH=/usr/bin:/bin TERM=xterm-256color MISE_OFFLINE=1 \
+    MISE_CEILING_PATHS="$mise_ceiling" MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" "$@"
+}
+rehearse trust "$root/mise.toml" || fail "rehearsal trust"
+plan=$(rehearse bootstrap --dry-run 2>&1) || fail "mise bootstrap --dry-run: $plan"
+printf '%s\n' "$plan" | grep -q '^mise bootstrap: final hooks$' \
+  || fail "mise bootstrap --dry-run stopped before the final hooks"
+ok "mise bootstrap --dry-run"
 
 # What the dotfiles phase above used to die on, read from the real HOME that
 # the dry run deliberately cannot see. A warning and not a failure, for the
@@ -4472,307 +3827,107 @@ if [ -n "$occupied" ]; then
 fi
 ok "dotfiles targets"
 
-# Every tool in [tools], asserted present. `mise bootstrap --dry-run` above
-# parses the manifest and installs nothing, so a backend that fails leaves no
-# mark on this suite. Before this block, bat and delta were the only tools in
-# the inventory named anywhere here, and both only as guards deciding whether
-# to skip.
-#
-# The inventory is read from the tracked file rather than asked of mise. On a
-# machine where ~/.config/mise/config.toml is not linked yet, mise reports no
-# tools at all, so a probe that asked mise would print ok having asserted
-# nothing. Reading the file cannot pass with zero coverage.
-#
-# `command -v` answers whether something on PATH has that name, not whether
-# mise put it there. On a Mac carrying a brew bat or delta as well, a failed
-# mise backend could still pass. A fresh Mac has no such overlap: brew installs
-# eza, bash, the zsh plugins, btop, sketchybar and borders, and none of those
-# is in [tools].
-tools_in() {
-  # One [tools] key per line. Strict: an unrecognised line is a failure, never
-  # a skip, because a silently dropped tool is the failure this block exists to
-  # catch. Verified against tomllib on both tracked files, keys and order.
-  # A second argument lets the file have no [tools] table at all, which the
-  # work overlay may; a table that yields nothing still fails.
-  awk -v optional="${2:-}" '
-    /^[[:space:]]*\[/ {
-      h = $0
-      sub(/[[:space:]]*#.*$/, "", h); sub(/^[[:space:]]+/, "", h); sub(/[[:space:]]+$/, "", h)
-      if (h == "[tools]") { intools = 1; seen = 1; next }
-      # [tools.foo] declares a tool the flat scan below would never see.
-      if (h ~ /^\[tools\./) {
-        printf "  %s:%d: sub-table %s; this reads flat keys only\n", FILENAME, FNR, h > "/dev/stderr"
-        bad = 1
-      }
-      intools = 0
-      next
-    }
-    !intools { next }
-    {
-      line = $0
-      sub(/^[[:space:]]+/, "", line)
-      if (line == "" || line ~ /^#/) next
-      if (line ~ /^"[^"]+"[[:space:]]*=/) {            # "backend:name" = ...
-        k = line; sub(/^"/, "", k); sub(/"[[:space:]]*=.*$/, "", k); print k; n++; next
-      }
-      if (line ~ /^[A-Za-z0-9_-]+[[:space:]]*=/) {     # bare-key = ...
-        k = line; sub(/[[:space:]]*=.*$/, "", k); print k; n++; next
-      }
-      printf "  %s:%d: unrecognised line in [tools]: %s\n", FILENAME, FNR, $0 > "/dev/stderr"
-      bad = 1
-    }
-    END {
-      if (n == 0 && !(optional && !seen)) {
-        printf "  %s: [tools] yielded no keys; the table moved or the file is unreadable\n", FILENAME > "/dev/stderr"
-        bad = 1
-      }
-      exit bad
-    }
-  ' "$1"
+# Ask mise outside the clone with a file link and an independent local task.
+env_home=$(cd "$tmp_home" && pwd -P)/global
+mkdir -p "$env_home/.config/mise/conf.d"
+ln -s "$root/config/mise/config.toml" "$env_home/.config/mise/config.toml"
+printf '%s\n' '[tasks."post-update:fixture"]' 'run = "exit 99"' >"$env_home/.config/mise/conf.d/local.toml"
+env_mise() {
+  (cd "$env_home" && env -i HOME="$env_home" TERM=xterm-256color PATH=/usr/bin:/bin \
+    MISE_CEILING_PATHS="$env_home" MISE_OFFLINE=1 MISE_AUTO_INSTALL=false \
+    MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" "$@") 2>"$env_home/stderr"
 }
-
-tools_map() {
-  # Inventory key, then the commands it installs, which is not the key wherever
-  # a backend prefix or a package name differs from the binary. A key missing
-  # from this table fails below, so a tool added to [tools] cannot go
-  # unasserted by being forgotten.
-  #
-  # Read off a real install rather than guessed: every tool here was installed
-  # into a throwaway HOME on 2026-09-13 with mise 2026.9.6 and the binaries
-  # listed. Only the commands a tool is wanted for are asserted, so node's
-  # corepack, npm and npx are left out. java and rust were installed the same
-  # way on 2026-11-03 with mise 2026.10.20. rust links its install dir to
-  # ~/.cargo/bin, which holds rustup's proxies.
-  #
-  # An exception carries `-` in place of its commands and a reason after a #.
-  # There are none. If this list ever reaches two or three, the rule that
-  # everything must resolve is the thing that is wrong, not this table.
-  cat <<'MAP'
-node node
-java java keytool
-rust cargo rustc rustup rustfmt cargo-clippy rust-analyzer
-marksman marksman
-pi pi
-MAP
-}
-
-tools_cmds() {
-  # A key's command list, or non-zero when the key has no line at all. Field
-  # one is the key, which is why keys must not contain spaces; none do.
-  tools_map | awk -v k="$1" '$1 == k {
-    $1 = ""; sub(/[[:space:]]*#.*$/, ""); sub(/^[[:space:]]+/, ""); print; f = 1
-  } END { exit !f }'
-}
-
-# Drift first, and with no mise guard on it. This half reads two tracked files
-# and nothing else, so gating it behind `command -v mise` would hand it the
-# disease this block was written to cure: a check that has never once run on
-# the machine it was written on.
-tools_keys=$(tools_in config/mise/config.toml) || fail "tools: config/mise/config.toml"
-work_keys=$(tools_in config/mise/config.work.toml optional) || fail "tools: config/mise/config.work.toml"
-personal_keys=$(tools_in config/mise/config.personal.toml) || fail "tools: config/mise/config.personal.toml"
-all_keys="$tools_keys${work_keys:+
-$work_keys}
-$personal_keys"
-
-drift=
-for key in $all_keys; do
-  tools_cmds "$key" >/dev/null || drift="$drift
-  $key is in [tools] with no line in tools_map; add the command it installs"
+# Offline mise omits unresolved `latest` requests unless it sees a local version.
+installs=$env_home/.local/share/mise/installs
+mkdir -p "$installs/marksman/2026-02-08" "$installs/rust/1.100.1/bin"
+ln -s /usr/bin/true "$installs/marksman/2026-02-08/marksman"
+tools=$(env_mise ls --current --json) || fail "global tools: $(cat "$env_home/stderr")"
+printf '%s' "$tools" | jq -e 'has("java") and has("rust") and has("node") and has("marksman")' >/dev/null \
+  || fail "missing global tool: $tools"
+[ "$(env_mise which marksman)" = "$installs/marksman/2026-02-08/marksman" ] \
+  || fail "mise did not select the fixture's global Marksman"
+for cmd in node java keytool cargo rustc rustup rustfmt cargo-clippy rust-analyzer marksman; do
+  case $(command -v "$cmd" || true) in
+    ''|/usr/bin/*|/bin/*|/usr/sbin/*|/sbin/*) fail "tools: missing $cmd or only a system stub" ;;
+  esac
 done
-for mapped in $(tools_map | awk '{ print $1 }'); do
-  printf '%s\n' "$all_keys" | grep -qxF -- "$mapped" \
-    || drift="$drift
-  $mapped is in tools_map but no longer in [tools]; delete the line"
+ok "global tools and commands"
+
+# stdout only, so a warning on stderr cannot pass for the answer.
+rustup_profile=$(rustup show profile 2>"$tmp_home/rustup-stderr") \
+  || fail "rustup settings: rustup show profile failed: $(cat "$tmp_home/rustup-stderr")"
+[ "$rustup_profile" = minimal ] \
+  || fail "rustup profile is $rustup_profile, not minimal; run rustup set profile minimal"
+# rustup has no getter for this, and `rustup set auto-self-update` with no
+# value turns it on, so this reads the file rustup writes. A missing key
+# means rustup's default, enable.
+rustup_home=$(rustup show home 2>"$tmp_home/rustup-stderr") \
+  || fail "rustup settings: rustup show home failed: $(cat "$tmp_home/rustup-stderr")"
+rustup_update=$(yq -p toml -oy '.auto_self_update // "enable"' "$rustup_home/settings.toml") \
+  || fail "rustup settings: yq could not read $rustup_home/settings.toml"
+[ "$rustup_update" = disable ] \
+  || fail "rustup auto-self-update is $rustup_update, not disable; run rustup set auto-self-update disable"
+ok "rustup settings"
+
+global_tasks=$(env_mise tasks ls --global --name-only) || fail "global tasks: $(cat "$env_home/stderr")"
+for name in update:tools update:apps update:plugins update:dotfiles update:unslop update:all \
+            setup-agents setup-completions ca:refresh post-update:claude-denies post-update:cursor post-update:fixture; do
+  printf '%s\n' "$global_tasks" | grep -Fxq "$name" || fail "global task missing: $name"
 done
-if [ -n "$drift" ]; then
-  fail "tools inventory$drift"
-fi
-ok "tools inventory ($(printf '%s\n' "$all_keys" | wc -l | tr -d ' ') tools)"
+update_tools=$(env_mise tasks info update:tools --json) || fail "update:tools: $(cat "$env_home/stderr")"
+printf '%s' "$update_tools" | jq -e '.depends_post == ["ca:refresh"] and (.run | length > 0)' >/dev/null \
+  || fail "update:tools must refresh JDKs after tool updates"
+ok "global tasks"
 
-# Resolution. Skipped whole when mise is absent, because without mise nothing
-# in [tools] can be installed and every assertion below would be noise.
-if command -v mise >/dev/null 2>&1; then
-  check_keys=$tools_keys
-  if env_loads work && [ -n "$work_keys" ]; then
-    check_keys="$check_keys
-$work_keys"
+global_env=$(env_mise env --json) || fail "global environment: $(cat "$env_home/stderr")"
+
+# The run text as mise holds it, run in check-cursor's temp HOME and against
+# its stubs. The model check's state file holds the version it last passed.
+env_cursor_run=$(env_mise tasks info post-update:cursor --json | jq -r '.run | join("\n")') \
+  || fail "global tasks: tasks info post-update:cursor failed: $(cat "$env_home/stderr")"
+env_cursor() { # $1: the state file's contents, or empty for no file
+  chk_home 2
+  if [ -n "$1" ]; then
+    mkdir -p "$chk/home/.local/state/cursor-model-check"
+    printf '%s' "$1" >"$chk/home/.local/state/cursor-model-check/version"
   fi
-  if env_loads personal; then
-    check_keys="$check_keys
-$personal_keys"
-  fi
-
-  missing= asserted=0 skipped=0
-  for key in $check_keys; do
-    cmds=$(tools_cmds "$key") || fail "tools: $key lost its map line mid-run"
-    if [ "$cmds" = "-" ]; then
-      skipped=$((skipped + 1))
-      continue
-    fi
-    for cmd in $cmds; do
-      # macOS ships java and keytool as stubs in /usr/bin that only offer a
-      # JDK download, so a command found in the OS's own dirs does not count.
-      found=$(command -v "$cmd" 2>/dev/null) || found=
-      case $found in
-        '')
-          missing="$missing
-  $key declares $cmd, which is not on PATH" ;;
-        /usr/bin/* | /bin/* | /usr/sbin/* | /sbin/*)
-          missing="$missing
-  $key declares $cmd, and only the OS's $found is on PATH" ;;
-        *) asserted=$((asserted + 1)) ;;
-      esac
-    done
-  done
-  [ -z "$missing" ] || fail "tools did not install:$missing"
-  ok "tools resolve ($asserted commands, $skipped exceptions)"
-else
-  printf 'skip tools resolve: mise is not on PATH\n'
-fi
-
-# config.work.toml's rust entry says why both settings matter. Its
-# postinstall sets them, but only a mise install of rust runs that, so a Mac
-# that installed rust earlier misses them. Both answers come from
-# settings.toml, with no network call.
-if ! env_loads work; then
-  printf 'skip rustup settings: the work overlay does not load\n'
-elif ! command -v rustup >/dev/null 2>&1; then
-  printf 'skip rustup settings: rustup is not on PATH\n'
-else
-  # stdout only, so a warning on stderr cannot pass for the answer.
-  rustup_profile=$(rustup show profile 2>"$tmp_home/rustup-stderr") \
-    || fail "rustup settings: rustup show profile failed: $(cat "$tmp_home/rustup-stderr")"
-  [ "$rustup_profile" = minimal ] \
-    || fail "rustup profile is $rustup_profile, not minimal; run rustup set profile minimal"
-  # rustup has no getter for this, and `rustup set auto-self-update` with no
-  # value turns it on, so this reads the file rustup writes. A missing key
-  # means rustup's default, enable.
-  rustup_home=$(rustup show home 2>"$tmp_home/rustup-stderr") \
-    || fail "rustup settings: rustup show home failed: $(cat "$tmp_home/rustup-stderr")"
-  rustup_update=$(yq -p toml -oy '.auto_self_update // "enable"' "$rustup_home/settings.toml") \
-    || fail "rustup settings: yq could not read $rustup_home/settings.toml"
-  [ "$rustup_update" = disable ] \
-    || fail "rustup auto-self-update is $rustup_update, not disable; run rustup set auto-self-update disable"
-  ok "rustup settings"
-fi
-
-# glab reads GLAB_CONFIG_DIR as given, so an unrendered "{{ env.HOME }}" would
-# send its login to a relative directory named after the template. The temp
-# HOME links both global files, so mise answers with what a work Mac merges.
-# Offline, because mise env otherwise asks gitlab.com which version "latest"
-# is; offline it warns and still renders.
-if command -v mise >/dev/null 2>&1; then
-  # Inside $tmp_home so the trap above already cleans it up.
-  env_home=$tmp_home/work-env
-  mkdir -p "$env_home/.config/mise"
-  ln -s "$root/config/mise/config.toml" "$env_home/.config/mise/config.toml"
-  ln -s "$root/config/mise/config.work.toml" "$env_home/.config/mise/config.work.toml"
-  env_mise() { # $1: the env, then mise's arguments
-    # A parent mise leaves __MISE_ENV_GIVEN and __MISE_ENV_SELECTED. When
-    # MISE_ENV matches the given list, mise takes the parent's selection,
-    # which is empty when miserc.toml chose work. The global config dir then
-    # loads no overlay, and this HOME has no miserc.toml.
-    (env_env=$1; shift
-     unset XDG_CONFIG_HOME __MISE_ENV_GIVEN __MISE_ENV_SELECTED
-     cd "$env_home"
-     HOME=$env_home MISE_ENV=$env_env MISE_CEILING_PATHS=$env_home MISE_OFFLINE=1 \
-       mise "$@" 2>"$env_home/stderr")
-  }
-  work_env=$(env_mise work env --json) \
-    || fail "work env: mise env failed under the temp HOME: $(cat "$env_home/stderr")"
-  # A run in the work block would replace config.toml's, so the work run must
-  # equal the one a Mac without the overlay gets.
-  env_tools_work=$(env_mise work tasks info update:tools --json) \
-    || fail "work env: tasks info update:tools under work failed: $(cat "$env_home/stderr")"
-  env_tools_base=$(env_mise "" tasks info update:tools --json) \
-    || fail "work env: tasks info update:tools failed: $(cat "$env_home/stderr")"
-  [ "$(printf '%s' "$env_tools_work" | jq -c '.depends_post | index("ca:refresh") != null')" = true ] \
-    || fail "work env: update:tools does not run ca:refresh after it: $env_tools_work"
-  [ "$(printf '%s\n%s\n' "$env_tools_work" "$env_tools_base" | jq -s -c '.[0].run == .[1].run and (.[0].run | length > 0)')" = true ] \
-    || fail "work env: under work, update:tools' run is not config.toml's: $env_tools_work"
-  # update:all finds its post-update tasks this way, so the deny check runs
-  # there on the work Mac only.
-  env_post_work=$(env_mise work tasks ls --global --name-only) \
-    || fail "work env: tasks ls under work failed: $(cat "$env_home/stderr")"
-  env_post_base=$(env_mise "" tasks ls --global --name-only) \
-    || fail "work env: tasks ls failed: $(cat "$env_home/stderr")"
-  printf '%s\n' "$env_post_work" | grep -qx 'post-update:claude-denies' \
-    || fail "work env: update:all would not run post-update:claude-denies: $env_post_work"
-  printf '%s\n' "$env_post_base" | grep -qx 'post-update:claude-denies' \
-    && fail "work env: a Mac without the overlay gets post-update:claude-denies"
-  env_denies_run=$(env_mise work tasks info post-update:claude-denies --json | jq -r '.run | join("\n")') \
-    || fail "work env: tasks info post-update:claude-denies failed: $(cat "$env_home/stderr")"
-  printf '%s' "$env_denies_run" | grep -q 'bin/check-claude-denies" "$repo/home/.claude/settings.work.json"' \
-    || fail "work env: post-update:claude-denies does not check the work fragment: $env_denies_run"
-  printf '%s\n' "$env_post_work" | grep -qx 'post-update:cursor' \
-    || fail "work env: update:all would not run post-update:cursor: $env_post_work"
-  printf '%s\n' "$env_post_base" | grep -qx 'post-update:cursor' \
-    && fail "work env: a Mac without the overlay gets post-update:cursor"
-  # The run text as mise holds it, run in check-cursor's temp HOME and against
-  # its stubs. The model check's state file holds the version it last passed.
-  env_cursor_run=$(env_mise work tasks info post-update:cursor --json | jq -r '.run | join("\n")') \
-    || fail "work env: tasks info post-update:cursor failed: $(cat "$env_home/stderr")"
-  env_cursor() { # $1: the state file's contents, or empty for no file
-    chk_home 2
-    if [ -n "$1" ]; then
-      mkdir -p "$chk/home/.local/state/cursor-model-check"
-      printf '%s' "$1" >"$chk/home/.local/state/cursor-model-check/version"
-    fi
-    HOME=$chk/home DOTFILES=$root PATH=$chk_cask:$chk/jq:/usr/bin:/bin \
-      sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1
-  }
-  env_cursor "  2026.12.15-stub
-" || fail "work env: post-update:cursor failed on the checked version: $(cat "$chk/out")"
-  [ -s "$chk/out" ] && fail "work env: post-update:cursor on the checked version printed: $(cat "$chk/out")"
-  env_cursor "2026.12.10-old
-" || fail "work env: post-update:cursor failed on a new version: $(cat "$chk/out")"
-  [ "$(cat "$chk/out")" = "post-update:cursor: cursor-agent is now 2026.12.15-stub, and the last passing model check ran on 2026.12.10-old. Run the model check again." ] \
-    || fail "work env: post-update:cursor on a new version printed: $(cat "$chk/out")"
-  env_cursor "" || fail "work env: post-update:cursor failed with no state file: $(cat "$chk/out")"
-  [ "$(cat "$chk/out")" = "post-update:cursor: no passing model check is recorded for cursor-agent 2026.12.15-stub. Run the model check." ] \
-    || fail "work env: post-update:cursor with no state file printed: $(cat "$chk/out")"
-  # A failed check fails the task, and the reminder still prints first.
-  chk_home 3
   HOME=$chk/home DOTFILES=$root PATH=$chk_cask:$chk/jq:/usr/bin:/bin \
-    sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1 \
-    && fail "work env: post-update:cursor passed on privacy mode 3"
-  [ "$(head -n 1 "$chk/out")" = "post-update:cursor: no passing model check is recorded for cursor-agent 2026.12.15-stub. Run the model check." ] \
-    || fail "work env: post-update:cursor on privacy mode 3 printed: $(cat "$chk/out")"
-  grep -q 'privacy mode 3, not 1 or 2' "$chk/out" \
-    || fail "work env: post-update:cursor did not run check-cursor: $(cat "$chk/out")"
-  # mise appends the overlay's depends to config.toml's, so herdr's half runs
-  # once and Cursor CLI's waits for it.
-  env_agents_work=$(env_mise work tasks info setup-agents --json) \
-    || fail "work env: tasks info setup-agents under work failed: $(cat "$env_home/stderr")"
-  env_agents_base=$(env_mise "" tasks info setup-agents --json) \
-    || fail "work env: tasks info setup-agents failed: $(cat "$env_home/stderr")"
-  [ "$(printf '%s' "$env_agents_work" | jq -c '.depends | sort')" = '["setup-agents:cursor","setup-agents:herdr"]' ] \
-    || fail "work env: under work, setup-agents depends on: $env_agents_work"
-  [ "$(printf '%s' "$env_agents_base" | jq -c '.depends')" = '["setup-agents:herdr"]' ] \
-    || fail "work env: without the overlay, setup-agents depends on: $env_agents_base"
-  [ "$(printf '%s\n%s\n' "$env_agents_work" "$env_agents_base" | jq -s -c '.[0].run == .[1].run and (.[0].run | length > 0)')" = true ] \
-    || fail "work env: under work, setup-agents' run is not config.toml's: $env_agents_work"
-  env_agents_cursor=$(env_mise work tasks info setup-agents:cursor --json) \
-    || fail "work env: tasks info setup-agents:cursor failed: $(cat "$env_home/stderr")"
-  [ "$(printf '%s' "$env_agents_cursor" | jq -c '.depends')" = '["setup-agents:herdr"]' ] \
-    || fail "work env: setup-agents:cursor depends on: $env_agents_cursor"
-  # The overlay's list replaces config.toml's, so a lost node here stops node
-  # reading .nvmrc on the work Mac only.
-  env_idiomatic=$(env_mise work settings get idiomatic_version_file_enable_tools) \
-    || fail "work env: settings get under work failed: $(cat "$env_home/stderr")"
-  [ "$(printf '%s' "$env_idiomatic" | jq -c 'sort')" = '["node","rust"]' ] \
-    || fail "work env: idiomatic_version_file_enable_tools is $env_idiomatic, not node and rust"
-  # A lost line here sends gcloud's or Testkube's telemetry and update checks
-  # again. bundle.pem's path is templated, so the CA line is checked apart.
-  gcloud_testkube_env='{"CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
-    "CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "true",
-    "CLOUDSDK_SURVEY_DISABLE_PROMPTS": "true", "DO_NOT_TRACK": "1",
-    "TESTKUBE_DISABLE_UPDATE_CHECK": "1"}'
-  WORK_ENV=$work_env WANT_DIR=$env_home/.config/glab-cli WANT_HOME=$env_home \
-    GCLOUD_TESTKUBE_ENV=$gcloud_testkube_env python3 - <<'PY' || fail "work env"
+    sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1
+}
+env_cursor "  2026.12.15-stub
+" || fail "global tasks: post-update:cursor failed on the checked version: $(cat "$chk/out")"
+[ -s "$chk/out" ] && fail "global tasks: post-update:cursor on the checked version printed: $(cat "$chk/out")"
+env_cursor "2026.12.10-old
+" || fail "global tasks: post-update:cursor failed on a new version: $(cat "$chk/out")"
+[ "$(cat "$chk/out")" = "post-update:cursor: cursor-agent is now 2026.12.15-stub, and the last passing model check ran on 2026.12.10-old. Run the model check again." ] \
+  || fail "global tasks: post-update:cursor on a new version printed: $(cat "$chk/out")"
+env_cursor "" || fail "global tasks: post-update:cursor failed with no state file: $(cat "$chk/out")"
+[ "$(cat "$chk/out")" = "post-update:cursor: no passing model check is recorded for cursor-agent 2026.12.15-stub. Run the model check." ] \
+  || fail "global tasks: post-update:cursor with no state file printed: $(cat "$chk/out")"
+# A failed check fails the task, and the reminder still prints first.
+chk_home 3
+HOME=$chk/home DOTFILES=$root PATH=$chk_cask:$chk/jq:/usr/bin:/bin \
+  sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1 \
+  && fail "global tasks: post-update:cursor passed on privacy mode 3"
+[ "$(head -n 1 "$chk/out")" = "post-update:cursor: no passing model check is recorded for cursor-agent 2026.12.15-stub. Run the model check." ] \
+  || fail "global tasks: post-update:cursor on privacy mode 3 printed: $(cat "$chk/out")"
+grep -q 'privacy mode 3, not 1 or 2' "$chk/out" \
+  || fail "global tasks: post-update:cursor did not run check-cursor: $(cat "$chk/out")"
+
+env_idiomatic=$(env_mise settings get idiomatic_version_file_enable_tools) \
+  || fail "global environment: settings get failed: $(cat "$env_home/stderr")"
+[ "$(printf '%s' "$env_idiomatic" | jq -c 'sort')" = '["node","rust"]' ] \
+  || fail "global environment: idiomatic_version_file_enable_tools is $env_idiomatic, not node and rust"
+# A lost line here sends gcloud's or Testkube's telemetry and update checks
+# again. bundle.pem's path is templated, so the CA line is checked apart.
+gcloud_testkube_env='{"CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
+  "CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "true",
+  "CLOUDSDK_SURVEY_DISABLE_PROMPTS": "true", "DO_NOT_TRACK": "1",
+  "TESTKUBE_DISABLE_UPDATE_CHECK": "1"}'
+GLOBAL_ENV=$global_env WANT_DIR=$env_home/.config/glab-cli WANT_HOME=$env_home \
+  GCLOUD_TESTKUBE_ENV=$gcloud_testkube_env python3 - <<'PY' || fail "global environment"
 import json, os, sys
-env = json.loads(os.environ["WORK_ENV"])
+env = json.loads(os.environ["GLOBAL_ENV"])
 gcloud_testkube_env = json.loads(os.environ["GCLOUD_TESTKUBE_ENV"])
 errs = []
 if env.get("GLAB_CONFIG_DIR") != os.environ["WANT_DIR"]:
@@ -4819,120 +3974,98 @@ for k, value in gcloud_testkube_env.items():
 # are an untested hidden property and logs that already sit in a denied dir.
 for k in ("CLOUDSDK_CONFIG", "CLOUDSDK_CORE_CHECK_GCE_METADATA", "CLOUDSDK_CORE_DISABLE_FILE_LOGGING"):
     if k in env:
-        errs.append(f"the work overlay sets {k}")
+        errs.append(f"the global file sets {k}")
 # prost-build finds protoc on PATH. PROTOC would pin one path for every repo.
 # A global DOCKER_API_VERSION pins the CLI too, and TESTCONTAINERS_HOST_OVERRIDE
 # stays per repo with it.
 for k in ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "JAVA_TOOL_OPTIONS", "PROTOC",
           "DOCKER_API_VERSION", "TESTCONTAINERS_HOST_OVERRIDE"):
     if k in env:
-        errs.append(f"the work overlay sets {k}")
+        errs.append(f"the global file sets {k}")
 for e in errs:
     print("  " + e, file=sys.stderr)
 sys.exit(1 if errs else 0)
 PY
-  # The work file loads only by name, so a personal Mac never aims docker at
-  # a VM it does not have.
-  personal_env=$(env_mise personal env --json) \
-    || fail "work env: mise env under personal failed: $(cat "$env_home/stderr")"
-  [ "$(printf '%s' "$personal_env" | jq 'has("DOCKER_HOST")')" = false ] \
-    || fail "work env: MISE_ENV=personal renders DOCKER_HOST"
-  base_env=$(env_mise "" env --json) \
-    || fail "work env: mise env with no env failed: $(cat "$env_home/stderr")"
-  leaked() { # $1: mise env --json output
-    printf '%s' "$1" | jq -r --argjson k "$gcloud_testkube_env" \
-      '. as $e | [$k | keys[], "CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE"] | map(select(. as $x | $e | has($x))) | join(" ")'
-  }
-  [ -z "$(leaked "$personal_env")" ] \
-    || fail "work env: MISE_ENV=personal renders $(leaked "$personal_env"), which only the work overlay sets"
-  [ -z "$(leaked "$base_env")" ] \
-    || fail "work env: no MISE_ENV renders $(leaked "$base_env"), which only the work overlay sets"
-  ok "work env"
-else
-  printf 'skip work env: mise is not on PATH\n'
-fi
+ok "global environment"
 
-# mise decides whether setup-claude runs setup-claude:work, so this asks
-# mise. Trust and the ceiling are pinned for the reasons the dry run gives.
-# The personal env asks about setup-claude first, so a trust failure cannot
-# pass as the missing task.
-if command -v mise >/dev/null 2>&1; then
-  wire_home=$tmp_home/setup-claude-wiring
-  wire_state=$wire_home/.local/state/mise
-  mkdir -p "$wire_home"
-  wire_mise() { # $1: the env, then mise's arguments
-    (wire_env=$1; shift
-     # The parent mise's selection is dropped for the reason env_mise gives.
-     unset XDG_CONFIG_HOME MISE_TRUSTED_CONFIG_PATHS __MISE_ENV_GIVEN __MISE_ENV_SELECTED
-     HOME=$wire_home MISE_STATE_DIR=$wire_state MISE_CEILING_PATHS=$mise_ceiling MISE_OFFLINE=1 \
-       MISE_ENV=$wire_env mise "$@" 2>"$wire_home/stderr")
-  }
-  wire_mise "" trust "$root/mise.toml" >/dev/null \
-    || fail "setup-claude wiring: mise trust failed: $(cat "$wire_home/stderr")"
-  wire_work=$(wire_mise work tasks info setup-claude --json) \
-    || fail "setup-claude wiring: tasks info under work failed: $(cat "$wire_home/stderr")"
-  wire_personal=$(wire_mise personal tasks info setup-claude --json) \
-    || fail "setup-claude wiring: tasks info under personal failed: $(cat "$wire_home/stderr")"
-  [ "$(printf '%s' "$wire_work" | jq -c '.depends_post | index("setup-claude:work") != null')" = true ] \
-    || fail "setup-claude wiring: under work, setup-claude does not run setup-claude:work after it: $wire_work"
-  # A run in the work block would replace mise.toml's, and an empty array
-  # there leaves it alone, so the work run must equal the personal one.
-  [ "$(printf '%s\n%s\n' "$wire_work" "$wire_personal" | jq -s -c '.[0].run == .[1].run and (.[0].run | length > 0)')" = true ] \
-    || fail "setup-claude wiring: under work, setup-claude's run is not mise.toml's: $wire_work"
-  [ "$(printf '%s' "$wire_personal" | jq -c '.depends_post | index("setup-claude:work")')" = null ] \
-    || fail "setup-claude wiring: under personal, setup-claude runs setup-claude:work: $wire_personal"
-  wire_mise personal tasks info setup-claude:work >/dev/null \
-    && fail "setup-claude wiring: a personal Mac defines setup-claude:work"
-  ok "setup-claude wiring"
-  # Bootstrap's run holds setup-claude, so setup-cursor's merge reads the
-  # Claude denies setup-claude:work just merged.
-  wire_boot_work=$(wire_mise work tasks info bootstrap --json) \
-    || fail "setup-cursor wiring: tasks info bootstrap under work failed: $(cat "$wire_home/stderr")"
-  [ "$(printf '%s' "$wire_boot_work" | jq -c '.depends_post | (index("setup-docker") // -1) as $d | (index("setup-cursor") // -1) as $c | $d >= 0 and $c > $d')" = true ] \
-    || fail "setup-cursor wiring: under work, bootstrap does not run setup-cursor after setup-docker: $wire_boot_work"
-  wire_boot_personal=$(wire_mise personal tasks info bootstrap --json) \
-    || fail "setup-cursor wiring: tasks info bootstrap under personal failed: $(cat "$wire_home/stderr")"
-  [ "$(printf '%s' "$wire_boot_personal" | jq -c '.depends_post // [] | index("setup-cursor")')" = null ] \
-    || fail "setup-cursor wiring: under personal, bootstrap runs setup-cursor: $wire_boot_personal"
-  ok "setup-cursor wiring"
-else
-  printf 'skip setup-claude wiring: mise is not on PATH\n'
-fi
-
-# mise silently drops a setting key it does not know, so ask mise what the
-# manifest sets. The temp HOME holds only the global file, and every
-# variable that outranks it is unset. Offline for the reason "work env" gives.
-if command -v mise >/dev/null 2>&1; then
-  net_home=$tmp_home/mise-network
-  mkdir -p "$net_home/.config/mise"
-  ln -s "$root/config/mise/config.toml" "$net_home/.config/mise/config.toml"
-  net_vars=$(env | grep -Eo '^(MISE_USE_VERSIONS_HOST[A-Z_]*|MISE_DISABLE_UPDATE_WARNING|AUBE_[A-Z_]*)=' \
-    | tr -d =)
-  net_mise() {
-    (unset XDG_CONFIG_HOME MISE_GLOBAL_CONFIG_FILE MISE_GLOBAL_CONFIG_ROOT MISE_CONFIG_DIR MISE_ENV \
-       MISE_TRUSTED_CONFIG_PATHS $net_vars
-     cd "$net_home"
-     HOME=$net_home MISE_CEILING_PATHS=$net_home MISE_OFFLINE=1 mise "$@" 2>>"$net_home/stderr")
-  }
-  for want in use_versions_host_track=false disable_update_warning=true use_versions_host=true; do
-    got=$(net_mise settings get "${want%%=*}") \
-      || fail "mise network: settings get ${want%%=*} failed: $(cat "$net_home/stderr")"
-    [ "$got" = "${want#*=}" ] || fail "mise network: ${want%%=*} is $got, not ${want#*=}"
-  done
-  net_env=$(net_mise env --json) || fail "mise network: mise env failed: $(cat "$net_home/stderr")"
-  NET_ENV=$net_env python3 - <<'PY' || fail "mise network"
-import json, os, sys
-env = json.loads(os.environ["NET_ENV"])
-errs = []
-# A value here has no effect on aube, for the reason .zshenv gives. Its
-# switches live in .zshenv and install.sh.
-for k in sorted(k for k in env if k.startswith("AUBE_")):
-    errs.append(f"[env] sets {k}, which aube inside mise never sees")
-for e in errs:
-    print("  " + e, file=sys.stderr)
-sys.exit(1 if errs else 0)
+# Run the task, not the bootstrap command. The fixture has no real app,
+# package manager, managed rules or keys.
+wire=$(cd "$tmp_home" && pwd -P)/setup
+mkdir -p "$wire/bin" "$wire/repo/bin" "$wire/repo/home/.claude" "$wire/repo/home/.config/cursor" \
+  "$wire/home/.config/mise" "$wire/home/.config/herdr"
+cp mise.toml "$wire/repo/"
+cp bin/merge-claude-settings bin/merge-cursor-config bin/check-claude-denies bin/check-cursor "$wire/repo/bin/"
+ln -s "$root/config/mise/config.toml" "$wire/home/.config/mise/config.toml"
+ln -s "$root/config/herdr/config.toml" "$wire/home/.config/herdr/config.toml"
+printf '%s\n' '{"permissions":{"deny":["Edit(shared)"]}}' >"$wire/repo/home/.claude/settings.shared.json"
+printf '%s\n' '{"permissions":{"deny":["Edit(work)"]}}' >"$wire/repo/home/.claude/settings.work.json"
+cp "$cur_frag" "$wire/repo/home/.config/cursor/"
+cat >"$wire/bin/stub" <<'EOF'
+#!/bin/sh
+set -eu
+case "${0##*/}:$1" in
+  mise:completion) echo completion >>"$WIRE/events"; echo fixture ;;
+  mise:*) exec "$REAL_MISE" "$@" ;;
+  bat:*) ;;
+  herdr:config) ;;
+  herdr:integration) echo "$3" >>"$WIRE/events" ;;
+  herdr:plugin)
+    printf '[{"plugin_id":"annotate","source":{"managed_path":"%s"}}]\n' "$WIRE" >"$HOME/.config/herdr/plugins.json"
+    echo plugin >>"$WIRE/events" ;;
+  shasum:*) echo "$PLUGIN_HASH" ;;
+  claude:plugin)
+    if [ "$2 $3" = "marketplace list" ]; then echo shared >>"$WIRE/events"; fi
+    echo '[]' ;;
+  claude:-p) echo work >>"$WIRE/events"; echo '{"type":"system","subtype":"init","tools":[]}' ;;
+  ln:*)
+    test ! -e "$HOME/.config/cursor/cli-config.json"
+    echo "${3##*/}" >>"$WIRE/events"
+    exec /bin/ln "$@" ;;
+  brew:--prefix) echo cursor-check >>"$WIRE/events"; echo "$WIRE" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$wire/bin/stub"
+for tool in mise bat herdr shasum claude brew ln cursor-agent; do
+  ln -s stub "$wire/bin/$tool"
+done
+ln -s "$cc_jq" "$wire/bin/jq"
+plugin_hash=$(awk -F= '/^  plugin_sha256=/ {print $2}' config/mise/config.toml)
+wire_mise() {
+  (cd "$wire/repo" && env -i PATH="$wire/bin:/usr/bin:/bin" HOME="$wire/home" TERM=xterm-256color \
+    WIRE="$wire" REAL_MISE="$mise_bin" PLUGIN_HASH="$plugin_hash" HOMEBREW_PREFIX="$wire" \
+    MERGE_CURSOR_MANAGED_DIR="$wire/managed" DOTFILES="$wire/repo" MISE_CEILING_PATHS="$wire" \
+    MISE_OFFLINE=1 MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false \
+    "$mise_bin" "$@") </dev/null >"$wire/out" 2>&1
+}
+wire_mise trust "$wire/repo/mise.toml" || fail "setup trust: $(cat "$wire/out")"
+wire_mise run bootstrap || fail "setup task: $(cat "$wire/out")"
+python3 - "$wire/events" <<'PY' || fail "setup order: $(cat "$wire/events")"
+import sys
+events = open(sys.argv[1]).read().splitlines()
+for step in ("completion", "claude", "plugin", "cursor", "shared", "work",
+             "docker-compose", "docker-buildx", "cursor-check"):
+    if events.count(step) != 1:
+        sys.exit(f"expected {step} once")
+for before in ("claude", "plugin"):
+    if events.index(before) > events.index("cursor"):
+        sys.exit(f"herdr installed Cursor before {before}")
+for before in ("shared", "work", "docker-compose", "docker-buildx"):
+    if events.index(before) > events.index("cursor-check"):
+        sys.exit(f"Cursor ran before {before}")
 PY
-  ok "mise network"
-else
-  printf 'skip mise network: mise is not on PATH\n'
-fi
+for plugin in docker-compose docker-buildx; do
+  [ "$(readlink "$wire/home/.docker/cli-plugins/$plugin")" = "$wire/opt/$plugin/bin/$plugin" ] \
+    || fail "setup-docker: incorrect link for $plugin"
+done
+jq -e '.permissions.deny | contains(["Write(**/shared)", "Write(**/work)"])' \
+  "$wire/home/.config/cursor/cli-config.json" >/dev/null || fail "Cursor missed a Claude settings input"
+ok "bootstrap setup order and merged permissions"
+
+for want in use_versions_host_track=false disable_update_warning=true use_versions_host=true; do
+  got=$(env_mise settings get "${want%%=*}") || fail "mise network: $(cat "$env_home/stderr")"
+  [ "$got" = "${want#*=}" ] || fail "mise network: ${want%%=*} is $got, not ${want#*=}"
+done
+printf '%s' "$global_env" | jq -e 'keys | all(startswith("AUBE_") | not)' >/dev/null \
+  || fail "aube needs its settings before mise starts"
+ok "mise network"

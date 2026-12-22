@@ -1,16 +1,16 @@
-# Global half of the manifest, symlinked to ~/.config/mise/config.toml: tools,
-# settings, and tasks that name no repo path. ~/.config/mise stays a real
-# directory so miserc.toml and mise's state can live beside this file.
+# Keep `~/.config/mise` a real directory so local settings and `conf.d`
+# can live beside the link to this file.
 
 [settings]
 minimum_release_age = "7d"                      # reaches tool backends, never casks
-idiomatic_version_file_enable_tools = ["node"]
+# `RUSTUP_TOOLCHAIN` overrides a project pin unless mise reads it.
+idiomatic_version_file_enable_tools = ["node", "rust"]
 # Stops the report mise sends its versions host before each install. The host
 # itself stays on, because without it a fresh Mac's version lookups go to
 # api.github.com and exceed its anonymous rate limit.
 use_versions_host_track = false
 disable_update_warning = true                   # update:tools updates mise
-# bin/brew-packages installs every Homebrew package from the Brewfiles. The
+# `bin/brew-packages` installs Homebrew packages from `Brewfile`. The
 # empty list turns off all of mise's package managers, brew and brew-cask
 # among them, so mise never pours a bottle. Without sudo, mise never offers
 # to chown the prefix.
@@ -18,14 +18,95 @@ system_packages.managers = []
 system_packages.sudo = false
 
 [tools]
-# The shared Brewfile installs the other CLI tools, gh, Neovim and Claude Code.
+# The `Brewfile` installs the other CLI tools, gh, Neovim and Claude Code.
 node = "lts"        # stays first, so an npm: tool added later runs on it
 
-# marksman stays on mise, because Homebrew deprecated it. The shared Brewfile
-# installs the other language servers; mason is out.
+# Homebrew deprecated Marksman.
 marksman = "latest"
 
+# Temurin is the JDK the work repos' images and CI build on. The [hooks]
+# postinstall below imports the keychain's CAs into every JDK mise installs.
+java = "temurin-25"
+# The minimal profile leaves out the 920 MB docs component. The postinstall
+# stops rustup checking for its own updates in the background. It also sets
+# rustup's default profile to minimal. mise installs a toolchain that a
+# repo's rust-toolchain.toml pins with that profile's components, so it gets
+# no rust-docs, and no clippy or rustfmt unless the file lists them. A
+# profile or components named in the file still win.
+rust = { version = "latest", profile = "minimal", components = ["clippy", "rustfmt", "rust-analyzer"], postinstall = "rustup set auto-self-update disable && rustup set profile minimal" }
+
+[env]
+# Telemetry doubles every request the bar's chip makes, and reports usage.
+GLAB_SEND_TELEMETRY = "0"
+# glab falls back to ~/Library/Application Support when XDG_CONFIG_HOME is
+# unset, as it is in the installer and a GUI-launched bar.
+GLAB_CONFIG_DIR = "{{ env.HOME }}/.config/glab-cli"
+# aws configure otherwise offers to install skills and an MCP server into
+# coding agents' config dirs.
+AWS_CLI_AGENT_TOOLKIT_HINT_DISABLED = "true"
+# Every request's user agent otherwise carries an ID derived from a random
+# host UUID the CLI keeps in ~/.aws/cli/cache.
+AWS_CLI_SESSION_ID_DISABLED = "true"
+# The AWS CLI reads this file in place of its own CA store, so it names the
+# whole bundle and not extra.pem alone.
+AWS_CA_BUNDLE = "{{ env.HOME }}/.local/share/corporate-ca/bundle.pem"
+# gcloud also reads this file in place of its own CA store.
+CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE = "{{ env.HOME }}/.local/share/corporate-ca/bundle.pem"
+# gcloud otherwise reports usage to Google and asks for surveys.
+CLOUDSDK_CORE_DISABLE_USAGE_REPORTING = "true"
+CLOUDSDK_SURVEY_DISABLE_PROMPTS = "true"
+# Keep the SDK update check off even when the SDK was installed separately.
+CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK = "true"
+# From 2.15.0 the Testkube CLI sends no telemetry while DO_NOT_TRACK is set.
+# Other tools that read DO_NOT_TRACK turn theirs off too.
+DO_NOT_TRACK = "1"
+# Testkube otherwise checks for its own new releases. update:apps upgrades it.
+TESTKUBE_DISABLE_UPDATE_CHECK = "1"
+# k6 otherwise reports usage to Grafana after every k6 run, and sends a
+# script's unknown k6/x/ imports to Grafana's build service.
+K6_NO_USAGE_REPORT = "true"
+K6_AUTO_EXTENSION_RESOLUTION = "false"
+# Node reads the Keychain itself, so a CA rotation reaches it with no file to
+# refresh. NODE_EXTRA_CA_CERTS stays out, and a repo on a Node too old for
+# this sets it in its own mise.local.toml.
+NODE_USE_SYSTEM_CA = "1"
+# Gradle's toolchain lookup reads asdf's data dir, which is where mise keeps
+# its JDKs.
+ASDF_DATA_DIR = "{{ env.HOME }}/.local/share/mise"
+# cargo update picks crates whose rust-version the repo's toolchain meets, and
+# a newer one only when none fits, so a local update keeps CI's older Rust
+# building.
+CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS = "fallback"
+# Keeps the VM disk out of ~/.config. While this directory does not exist,
+# Colima ignores the variable and uses ~/.config/colima.
+COLIMA_HOME = "{{ env.HOME }}/.local/share/colima"
+# docker and Testcontainers find the VM's socket here, so Colima needs no
+# Docker context. DOCKER_API_VERSION stays per repo, since it pins the CLI
+# too.
+DOCKER_HOST = "unix://{{ env.HOME }}/.local/share/colima/default/docker.sock"
+# Testcontainers mounts this socket into Ryuk and its other helper
+# containers, and the Mac's socket path does not exist inside the VM.
+TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE = "/var/run/docker.sock"
+
+[hooks]
+# Global, so it fires for every JDK mise installs anywhere: a repo's pin, a
+# mise x on demand and mise upgrade. A failing hook only warns, so an install
+# never stops on it; ca:refresh is what reports a failed import.
+postinstall = 'sh "${DOTFILES:-$HOME/projects/iamstuba/dotfiles}/bin/keychain-ca" jdk'
+
+[tasks."ca:refresh"]
+description = "Re-export the keychain's CAs and import them into every mise JDK."
+# A global task cannot use {{ config_root }} to find the repo, so this
+# resolves it the way update:apps does.
+run = """
+  set -eu
+  ca="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}/bin/keychain-ca"
+  sh "$ca" export
+  sh "$ca" jdk "${MISE_DATA_DIR:-$HOME/.local/share/mise}"/installs/java/*/
+"""
+
 [tasks."update:tools"]
+depends_post = ["ca:refresh"]
 description = "Update mise itself and every tool mise installs, then list outdated herdr integrations."
 run = """
   mise self-update -y
@@ -67,25 +148,12 @@ run = """
       waited=$((waited + 1))
     done
   }
-  # brew replaces LibreWolf's bundle even while it runs, so quit it first, and
-  # its start page restores the session. Only a running LibreWolf gets this
-  # far, so a Mac without LibreWolf never calls osascript, which fails there.
-  if pgrep -xq librewolf; then
-    lw=net.librewolf.librewolf
-    # LibreWolf reopens even after a failed upgrade. A failed reopen must not
-    # fail an upgrade that worked, or update:all stops before update:plugins.
-    trap 'open -b "$lw" || true' EXIT
-    quit_app "$lw" librewolf LibreWolf || exit 1
-  fi
   # update:dotfiles resolves the repo the same way. This is the global file, so
   # {{ config_root }} here would be ~, not the repo.
   repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
   failed=0
   sh "$repo/bin/brew-packages" upgrade || failed=1
-  # brew replaces AeroSpace's bundle too, and the old server keeps running. One
-  # left running after an upgrade never saw a Chrome window opened later. The
-  # check compares versions, not this run's upgrade, so it also restarts a
-  # server that an earlier upgrade left running.
+  # An earlier upgrade can leave an old AeroSpace server running.
   if pgrep -xq AeroSpace; then
     v=$(aerospace --version 2>&1 || true)
     client=$(printf '%s\n' "$v" | sed -n 's/^aerospace CLI client version: //p')
@@ -164,11 +232,8 @@ run = """
   herdr config check
   mkdir -p ~/.claude
   herdr integration install claude
-  # Pinned to a commit, not a tag. The one published tag, rust-lite-v0.1.0, runs
-  # all four actions through bun, which is in no part of this manifest and on
-  # neither Mac, so pinning there would bind four keys to commands that fail on
-  # every press. The build hook checks the binary only against SHA256SUMS from
-  # the same release, which can be replaced, so its hash is pinned here too.
+  # The published tag runs through `bun`, which the manifest does not install.
+  # Pin the binary too. A release and its checksum can both be replaced.
   # Only `mise run refresh-herdr-plugin` or a hand edit moves the two pins.
   plugin_ref=d74b6a1545b8e41660159b750ebf1dee44045f88
   plugin_sha256=9125a7c9dd771f8ee7773cd94683359e58af7cb8cc65e642e66367a3d133a737
@@ -185,12 +250,18 @@ run = """
   fi
 """
 
-[tasks.setup-agents]
-description = "Clear Claude Code's stray files and dead skill links."
-# Every line is safe to rerun. herdr's half runs first. config.personal.toml
-# adds pi's half and config.work.toml adds Cursor CLI's, and each waits for
-# herdr's.
+[tasks."setup-agents:cursor"]
+description = "Install herdr's Cursor CLI integration."
+# herdr refuses a symlinked directory, so `~/.cursor` stays real.
 depends = ["setup-agents:herdr"]
+run = """
+  mkdir -p ~/.cursor
+  herdr integration install cursor
+"""
+
+[tasks.setup-agents]
+description = "Install both herdr integrations and clean up stray Claude Code files."
+depends = ["setup-agents:cursor"]
 run = """
   rm -f ~/.claude/keybindings.json ~/.claude/.DS_Store ~/.claude/skills/.DS_Store
   # A local copy of unslop shadows the rules inlined into the shared
@@ -199,4 +270,37 @@ run = """
   if [ -d ~/.claude/skills ]; then
     find ~/.claude/skills -maxdepth 1 -type l ! -exec test -e {} \\; -delete
   fi
+"""
+
+# update:all runs it last, as it runs every global post-update:* task. Unlike
+# setup-claude:work, it fails on a dead deny or a failed probe, so update:all
+# names it among its failures.
+[tasks."post-update:claude-denies"]
+description = "Print each work connector deny that matches no tool Claude Code loads."
+run = """
+  set -eu
+  repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
+  sh "$repo/bin/check-claude-denies" "$repo/home/.claude/settings.work.json"
+"""
+
+# update:all runs it last, as it runs every global post-update:* task. The
+# model check records in its state file the cursor-agent version it last
+# passed on. A new version only prints a reminder, and the line comes before
+# the check so it shows when the check fails.
+[tasks."post-update:cursor"]
+description = "Remind when cursor-agent changed since the last passing model check, then check the install."
+run = """
+  set -eu
+  repo="${DOTFILES:-$HOME/projects/iamstuba/dotfiles}"
+  state="$HOME/.local/state/cursor-model-check/version"
+  now=$(cursor-agent --version 2>/dev/null | tr -d '[:space:]' || true)
+  if [ ! -f "$state" ]; then
+    echo "post-update:cursor: no passing model check is recorded for cursor-agent $now. Run the model check."
+  else
+    checked=$(tr -d '[:space:]' <"$state")
+    if [ "$now" != "$checked" ]; then
+      echo "post-update:cursor: cursor-agent is now $now, and the last passing model check ran on $checked. Run the model check again."
+    fi
+  fi
+  sh "$repo/bin/check-cursor"
 """

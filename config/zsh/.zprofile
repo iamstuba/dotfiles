@@ -1,5 +1,5 @@
 # Login shells. Homebrew's brew, or Workbrew's where it exists, installs the
-# formulae the Brewfiles list, such as bash, eza and the three zsh plugins.
+# formulae in `Brewfile`, such as bash, eza and the three zsh plugins.
 # Nothing else puts /opt/homebrew/bin ahead of /usr/local/bin and /usr/bin, so
 # without this line they are missing or lose to older copies.
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"

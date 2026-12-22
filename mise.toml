@@ -1,6 +1,6 @@
 # Repo-root half of the manifest: the symlink map, macOS defaults, hooks, and
 # the tasks that name a repo path. Tools, settings and the other tasks are in
-# config/mise/config.toml, and Homebrew packages in the Brewfiles. Split by
+# `config/mise/config.toml`. The `Brewfile` lists Homebrew packages. Split by
 # scope, not topic: tools are only on PATH inside the declaring file's tree,
 # and [dotfiles] sources resolve against the declaring file's directory.
 
@@ -37,11 +37,10 @@ min_version = "2026.8.15"  # last release that changed the dotfiles semantics we
 
 "~/.config/lazygit/config.yml" = "config/lazygit/config.yml"  # file-level: state.yml lives beside it
 
-# agents. One shared instruction file, which mise.personal.toml also links
-# into pi so the rules cannot disagree between them. file-level like lazygit
-# above, because herdr's integration refuses a symlinked directory and
-# setup-agents:herdr runs it. ~/.claude/settings.json is no link: tools write
-# into it, so setup-claude merges the shared keys instead.
+# File links keep Cursor state and the Colima VM disk outside the clone.
+"~/.local/share/colima/_templates/default.yaml" = "home/.local/share/colima/_templates/default.yaml"
+"~/.cursor/mcp.json" = "home/.cursor/mcp.json"
+"~/AGENTS.md" = "home/.agents/AGENTS.md"
 "~/.claude/CLAUDE.md" = "home/.agents/AGENTS.md"
 "~/.claude/statusline.sh" = "home/.claude/statusline.sh"  # the shared settings' statusLine runs it
 "~/.claude/usage.sh" = "home/.claude/usage.sh"  # herdr's tab bar runs it
@@ -157,18 +156,19 @@ description = "Runs after the tools phase with the manifest's tools on PATH."
 run = [
   "bat cache --build",  # delta and bat fall back silently without it
   "mise run setup-completions",
-  # Repo-local on purpose: a --global write would land in the tracked git config.
-  "git -C {{ config_root }} config filter.pi-settings.clean \"jq 'del(.lastChangelogVersion)'\"",
   "mise run setup-agents",
   "mise run setup-claude",
+  "mise run setup-docker",
+  "mise run setup-cursor",
 ]
 
 [tasks.setup-git]
-description = "Write the local git identity, profiles and SSH key; flip remotes to SSH."
+description = "Set up Git identity, profiles, SSH keys and remotes."
 run = '"{{ config_root }}/bin/setup-git" --add-profiles'
 
 [tasks.setup-claude]
 description = "Merge the shared deny list and settings into Claude Code's settings and install mattpocock-skills."
+depends_post = ["setup-claude:work"]
 run = """
   set -eu
   "{{ config_root }}/bin/merge-claude-settings" "{{ config_root }}/home/.claude/settings.shared.json"
@@ -181,6 +181,38 @@ run = """
   if ! claude plugin list --json | jq -e 'any(.[]; .id == "mattpocock-skills@claude-plugins-official")' >/dev/null; then
     claude plugin install mattpocock-skills@claude-plugins-official --scope user
   fi
+"""
+
+[tasks."setup-claude:work"]
+description = "Merge the work deny and ask lists into Claude Code's settings."
+# The deny check only warns, so the task still passes offline or signed out.
+run = """
+  set -eu
+  "{{ config_root }}/bin/merge-claude-settings" "{{ config_root }}/home/.claude/settings.work.json"
+  "{{ config_root }}/bin/check-claude-denies" "{{ config_root }}/home/.claude/settings.work.json" \
+    || echo "setup-claude:work: warning: check-claude-denies failed, see above" >&2
+"""
+
+# docker finds a plugin only by its name in ~/.docker/cli-plugins. The opt
+# path follows each brew upgrade, so the links never name a removed version.
+[tasks.setup-docker]
+description = "Link brew's docker compose and buildx into docker's plugin dir."
+run = """
+  set -eu
+  opt=${HOMEBREW_PREFIX:-/opt/homebrew}/opt
+  mkdir -p "$HOME/.docker/cli-plugins"
+  for plugin in docker-compose docker-buildx; do
+    ln -sfn "$opt/$plugin/bin/$plugin" "$HOME/.docker/cli-plugins/$plugin"
+  done
+"""
+
+# Cursor reads the merged Claude settings. Bootstrap runs both merges first.
+[tasks.setup-cursor]
+description = "Merge the work fragment into Cursor CLI's config, then check the install."
+run = """
+  set -eu
+  "{{ config_root }}/bin/merge-cursor-config" "{{ config_root }}/home/.config/cursor/cli-config.work.json"
+  "{{ config_root }}/bin/check-cursor"
 """
 
 [tasks.refresh-unslop]
