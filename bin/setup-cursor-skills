@@ -1,0 +1,168 @@
+#!/usr/bin/python3 -IB
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+SOURCE = "https://github.com/mattpocock/skills.git"
+PIN = Path(__file__).resolve().parents[1] / "config/cursor-skills.rev"
+EXPORT = re.compile(r"skills/(?:[a-z0-9-]+/)*[a-z0-9-]+")
+HOME = Path.home().resolve()
+STORE = HOME / ".local/share/dotfiles/cursor-skills"
+SKILLS = HOME / ".cursor/skills"
+RECEIPT = STORE / "links.json"
+
+
+def git(directory, *args):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="/usr/bin/false")
+    result = subprocess.run(
+        ["git", "--no-replace-objects", "-c", "credential.helper=", *args],
+        cwd=directory, check=True, stdout=subprocess.PIPE, text=True,
+        stdin=subprocess.DEVNULL, env=env,
+    )
+    return result.stdout.strip()
+
+
+def verify(directory):
+    metadata = directory / ".git"
+    if (directory.is_symlink() or metadata.is_symlink() or not metadata.is_dir()
+            or git(directory, "rev-parse", "HEAD") != REVISION):
+        raise ValueError(f"Expected checkout {REVISION} at {directory}")
+    changes = git(directory, "status", "--porcelain", "--ignored", "--untracked-files=all")
+    if changes:
+        raise ValueError(f"Changed checkout {directory}:\n{changes}")
+
+
+def checkout():
+    if not re.fullmatch("[0-9a-f]{40}", REVISION):
+        raise ValueError(f"Expected a full Git revision: {REVISION}")
+    directory = STORE / REVISION
+    if os.path.lexists(directory):
+        verify(directory)
+    else:
+        with TemporaryDirectory(dir=STORE) as tmp:
+            staging = Path(tmp) / REVISION
+            staging.mkdir()
+            git(staging, "init", "-q")
+            git(staging, "fetch", "--no-tags", "--depth=1", SOURCE, REVISION)
+            git(staging, "checkout", "-q", "--detach", "FETCH_HEAD")
+            verify(staging)
+            staging.rename(directory)
+    return directory
+
+
+def exports(directory):
+    manifest = directory / ".claude-plugin/plugin.json"
+    if manifest.parent.is_symlink() or manifest.is_symlink():
+        raise ValueError(f"Unexpected link at {manifest}")
+    plugin = json.loads(manifest.read_text())
+    paths = plugin.get("skills") if isinstance(plugin, dict) else None
+    if not isinstance(paths, list) or not paths:
+        raise ValueError(f"Missing skill exports in {manifest}")
+    targets = {}
+    for entry in paths:
+        if not isinstance(entry, str) or not EXPORT.fullmatch(entry.removeprefix("./")):
+            raise ValueError(f"Invalid skill path in {manifest}: {entry!r}")
+        folder = directory / entry
+        name = folder.name
+        if name in targets:
+            raise ValueError(f"Duplicate skill: {name}")
+        if folder.resolve(strict=True) != folder:
+            raise ValueError(f"Linked skill path: {folder}")
+        skill = folder / "SKILL.md"
+        for path in folder.rglob("*"):
+            if path.is_symlink() or (path != skill and path.name.lower() == "skill.md"):
+                raise ValueError(f"Unexpected link or nested skill: {path}")
+        lines = skill.read_text().splitlines()
+        if not lines or lines[0] != "---" or "---" not in lines[1:]:
+            raise ValueError(f"Missing frontmatter in {skill}")
+        header = lines[1:lines.index("---", 1)]
+        names = [line[5:].strip() for line in header if line.startswith("name:")]
+        if names != [name]:
+            raise ValueError(f"Expected name {name} in {skill}")
+        targets[name] = str(folder)
+    return targets
+
+
+def previous_links():
+    if RECEIPT.is_symlink():
+        raise ValueError(f"Unexpected link at {RECEIPT}")
+    owned = json.loads(RECEIPT.read_text()) if RECEIPT.exists() else {}
+    if not isinstance(owned, dict):
+        raise ValueError(f"Invalid link record: {RECEIPT}")
+    pattern = re.compile(re.escape(str(STORE)) + r"/[0-9a-f]{40}/" + EXPORT.pattern)
+    for name, target in owned.items():
+        if not isinstance(target, str) or not pattern.fullmatch(target) or Path(target).name != name:
+            raise ValueError(f"Invalid link record for {name} in {RECEIPT}")
+    return owned
+
+
+def install(targets):
+    owned = previous_links()
+    for name in sorted(owned.keys() - targets.keys()):
+        print(f"Removed export, review manually: {name}")
+    for link in SKILLS.iterdir():
+        if link.is_symlink() and not link.exists():
+            print(f"Stale link, review manually: {link}")
+
+    changes = {}
+    for name, target in targets.items():
+        link = SKILLS / name
+        previous = None
+        if os.path.lexists(link):
+            previous = owned.get(name)
+            if not link.is_symlink() or os.readlink(link) != previous:
+                raise ValueError(f"Skill destination already in use: {link}")
+        if previous != target:
+            changes[link] = previous
+    if changes:
+        switch(changes, owned | targets)
+
+
+def switch(changes, targets):
+    with TemporaryDirectory(dir=STORE) as tmp:
+        record = Path(tmp) / "links.json"
+        record.write_text(json.dumps(targets, indent=2) + "\n")
+        # Prepare rollback links before the first replacement, even if the disk fills.
+        for link, previous in changes.items():
+            if previous is not None:
+                (Path(tmp) / link.name).symlink_to(previous)
+        staged = Path(tmp) / "next.link"
+        switched = []
+        try:
+            for link, previous in changes.items():
+                if previous is None:
+                    link.symlink_to(targets[link.name])
+                else:
+                    staged.symlink_to(targets[link.name])
+                    if os.readlink(link) != previous:
+                        raise ValueError(f"Skill destination changed: {link}")
+                    staged.replace(link)
+                switched.append(link)
+            record.replace(RECEIPT)
+        except (OSError, ValueError):
+            for link in reversed(switched):
+                if not link.is_symlink() or os.readlink(link) != targets[link.name]:
+                    continue
+                if changes[link] is None:
+                    link.unlink()
+                else:
+                    (Path(tmp) / link.name).replace(link)
+            raise
+
+
+try:
+    REVISION = PIN.read_text().strip()
+    for root in (STORE, SKILLS):
+        if root.resolve() != root:
+            raise ValueError(f"Expected a real directory: {root}")
+        root.mkdir(parents=True, exist_ok=True)
+    targets = exports(checkout())
+    install(targets)
+    print(f"Cursor CLI skills: {len(targets)} exports at {REVISION}")
+except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    sys.exit(f"setup-cursor-skills: {error}")

@@ -92,6 +92,9 @@ _Avoid_: assistant, AI, bot, LLM
 The `cursor-agent` command from the `cursor-cli` cask, run in herdr panes on the work Mac. Not the Cursor IDE app, and not Grok Build's `grok` CLI.
 _Avoid_: Cursor, Grok Build, agent CLI
 
+**Skill export**:
+A folder the pinned plugin manifest lists under `skills`. `mise run setup-cursor-skills` links the folder with its helpers. A `SKILL.md` elsewhere in the checkout does not make its folder an export.
+
 **Shared instruction file**:
 `home/.agents/AGENTS.md`, the one file every coding agent on a Mac reads as its global instructions, linked to a different path in each. Half the owner's own rules, half a vendored copy of someone else's writing rules.
 _Avoid_: CLAUDE.md, rules file, system prompt

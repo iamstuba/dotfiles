@@ -63,6 +63,15 @@ Cursor CLI
   It reports missing or incorrect agent links by path. It leaves local files
   and broken skill links in place.
 
+`mise run setup-cursor-skills` is a separate task. Bootstrap still installs
+the Claude Code plugin, so running the task can expose the same skills twice.
+The task links each folder in the pinned `.claude-plugin/plugin.json` export
+list into `~/.cursor/skills`. It keeps checkouts and its link record under
+`~/.local/share/dotfiles/cursor-skills`. Review the upstream changes and the
+export diff before editing `config/cursor-skills.rev`. Rerun the task to
+apply the pin. Review removed exports and stale links by hand. The task
+never prunes them. Routine updates do not run it.
+
 Connector checks
 
 Setup and routine updates no longer warn about renamed connector tools.

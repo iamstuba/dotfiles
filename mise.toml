@@ -204,6 +204,10 @@ run = """
   "{{ config_root }}/bin/check-cursor"
 """
 
+[tasks.setup-cursor-skills]
+description = "Link the pinned skill exports into Cursor CLI."
+run = '"{{ config_root }}/bin/setup-cursor-skills"'
+
 [tasks.refresh-unslop]
 description = "Refetch the unslop rules into the marked block of home/.agents/AGENTS.md."
 # Source is Lauren Tan's pstack plugin, MIT. Frontmatter, title and the

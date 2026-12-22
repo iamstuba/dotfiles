@@ -15,7 +15,7 @@ mise_ceiling=$(dirname "$root")
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 ok() { printf 'ok   %s\n' "$*"; }
 
-for f in install.sh tests/smoke.sh tests/agent-settings.py bin/* home/.local/bin/*; do
+for f in install.sh tests/smoke.sh tests/*.py bin/* home/.local/bin/*; do
   [ -f "$f" ] || continue
   case "$f:$(head -n 1 "$f")" in
     *.py:*|*python3*) /usr/bin/python3 -IB -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$f" || fail "syntax $f" ;;
@@ -3438,6 +3438,9 @@ ok "bootstrap setup order, merged permissions and local files on rerun"
 
 wire_env /usr/bin/python3 -IB "$root/tests/agent-settings.py" || fail "agent settings"
 ok "complete agent permissions, standalone setup, reruns and rejected inputs"
+
+wire_env /usr/bin/python3 -IB "$root/tests/cursor-skills.py" || fail "pinned Cursor CLI skills"
+ok "pinned Cursor CLI skill exports, offline reuse and safe pin changes"
 
 cur_about=$(HOME=$wire/home XDG_CONFIG_HOME=$wire/home/.config cursor-agent about 2>&1) \
   || fail "cursor-agent about exited nonzero: $cur_about"
