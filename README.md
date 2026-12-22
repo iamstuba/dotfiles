@@ -6,14 +6,14 @@ inspired by [nicknisi/dotfiles](https://github.com/nicknisi/dotfiles).
 ## Bootstrap
 
 1. In Setup Assistant: sign in to the Apple Account, decline Apple Intelligence, choose the Finnish keyboard and nothing else, skip Siri.
-2. Open Terminal and run the line below. Stay for the prompts, then leave. They take about two minutes, plus Homebrew's own install on a Mac without Homebrew, because the GitHub login needs brew's gh.
+2. Open Terminal and run the line below. Stay until the installer announces the unattended phase. Finish the Command Line Tools install if prompted, then follow the Git login and SSH key prompts.
 
    ```sh
    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/iamstuba/dotfiles/main/install.sh)"
    ```
 
-3. Come back and approve the AeroSpace, Karabiner-Elements and Vorssaint dialogs.
-4. Restart.
+3. Approve the AeroSpace, Karabiner-Elements and Vorssaint dialogs when you return.
+4. Restart when the installer says it finished. If a step failed, fix the reported problem and run the retry command it printed.
 
 ## After the restart
 
@@ -132,16 +132,23 @@ What no task can do:
 
 ## Rerunning
 
-`mise bootstrap` reapplies everything and skips what is in place. If Apple
-Account sign-in was skipped in Setup Assistant, sign in and rerun it so the
-Apple Intelligence key gets written.
+Run `sh install.sh` in the clone to retry the installer. It reuses the
+existing Git setup and runs bootstrap again. It retries a missing private
+`.scratch` clone after bootstrap links the SSH config. A failed private
+clone only prints a warning. The installer never pulls either checkout.
+
+Run `mise bootstrap` in a prepared clone to apply the current checkout
+without the installer logins. It clears both Dock pin lists and repeats
+app setup. If you skipped Apple Account sign-in in Setup Assistant, sign
+in and rerun bootstrap to write the Apple Intelligence setting.
 
 Every Homebrew package this repo installs is in a Brewfile: `Brewfile` on
 every Mac, plus `Brewfile.work` or `Brewfile.personal`. `bin/brew-packages` installs them from
 the pre-packages hook and upgrades them from `update:apps`, through Workbrew's
-brew where it exists and Homebrew's otherwise. A failed install prints a
-warning, and the rest of bootstrap still runs. SketchyBar and Borders build
-from source, which is the slow part of a fresh Mac.
+brew where it exists and Homebrew's otherwise. A failed Brewfile install
+stops bootstrap before links, defaults and app setup. If brew requires
+consent for a package, review it before retrying. `--yes` does not grant
+tap trust. SketchyBar and Borders build from source.
 
 Git reads `~/.config/git/config` before `~/.gitconfig`. Later single values
 can override the identity or signing key. Run `git config --show-origin --list`

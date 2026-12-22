@@ -210,11 +210,11 @@ make_key() {
   run ssh-add --apple-use-keychain "$1"
 }
 
-# The installer normally made the key already, so the passphrase prompt came early.
 [ -f "$github_key" ] || make_key "$github_key"
 
 # Registered twice, once per use. GitHub refuses a duplicate, so check first.
 pub=$(cut -d' ' -f2 "$github_key.pub" 2>/dev/null || true)
+refreshed=false
 register() {
   if [ -n "$pub" ] && [ -z "${DRY_RUN:-}" ] && gh ssh-key list 2>/dev/null | grep -F "$pub" | grep -q "$1"; then
     return 0
@@ -224,8 +224,11 @@ register() {
     case "$out" in
       *already*) ;;
       *scope* | *admin:*)
+        if "$refreshed"; then die "$out"; fi
         run gh auth refresh -s "$scopes"
-        run gh ssh-key add "$github_key.pub" --type "$1" --title "$(hostname)" ;;
+        refreshed=true
+        run gh ssh-key add "$github_key.pub" --type "$1" --title "$(hostname)"
+        return ;;
       *) die "$out" ;;
     esac
   fi
@@ -234,9 +237,7 @@ register() {
 register authentication
 register signing
 
-# The work Mac's GitLab login and key, as the installer makes them. mise runs
-# this inside the dotfiles clone, whose remote is github.com, so GITLAB_HOST
-# pins the host for ssh-key, which takes no --hostname.
+# `glab ssh-key` has no `--hostname` and the clone's origin is GitHub.
 glab() {
   GLAB_CONFIG_DIR=$HOME/.config/glab-cli GLAB_SEND_TELEMETRY=0 GITLAB_HOST=gitlab.com command glab "$@"
 }
@@ -259,7 +260,9 @@ fi
 
 identity write
 
-run gh config set git_protocol ssh
+if [ "$(gh config get git_protocol --host github.com)" != ssh ]; then
+  run gh config set git_protocol ssh --host github.com
+fi
 
 # GitHub's published host keys, so the first unattended push never asks.
 known_hosts=$HOME/.ssh/known_hosts
@@ -268,7 +271,9 @@ if ! grep -qs '^github.com ' "$known_hosts"; then
     echo "+ append github.com host keys from gh api meta to $known_hosts"
   else
     mkdir -p "$HOME/.ssh"
-    gh api meta --jq '.ssh_keys[]' | sed 's/^/github.com /' >>"$known_hosts"
+    host_keys=$(gh api meta --jq '.ssh_keys[]')
+    [ -n "$host_keys" ] || die "GitHub returned no SSH host keys"
+    printf '%s\n' "$host_keys" | sed 's/^/github.com /' >>"$known_hosts"
   fi
 fi
 

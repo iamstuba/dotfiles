@@ -579,19 +579,45 @@ sh bin/brew-packages >/dev/null 2>&1 && fail "brew-packages: missing action acce
 DRY_RUN=1 sh bin/brew-packages install --bogus >/dev/null 2>&1 && fail "brew-packages: unknown argument accepted"
 ok "brew-packages --dry-run"
 
-# The pre-packages hook, run the way mise runs it, against a brew-packages
-# that fails. A brew failure must warn and leave the rest of bootstrap to run.
-hook=$tmp_home/pre-packages
-mkdir -p "$hook/bin"
-printf '#!/bin/sh\necho "$@" >"%s/ran"\nexit 1\n' "$hook" >"$hook/bin/brew-packages"
-chmod +x "$hook/bin/brew-packages"
-hook_run=$(yq -r '.bootstrap.hooks."pre-packages".run' mise.toml) || fail "pre-packages hook has no run text"
-hook_run=$(printf '%s' "$hook_run" | sed "s|{{ config_root }}|$hook|g")
-(cd "$hook" && /bin/sh -o errexit -c "$hook_run" 2>"$hook/err") \
-  || fail "pre-packages hook failed when brew-packages failed"
-[ "$(cat "$hook/ran" 2>/dev/null)" = install ] || fail "pre-packages hook did not run brew-packages install"
-grep -q 'brew-packages install failed' "$hook/err" || fail "pre-packages hook printed no warning: $(cat "$hook/err")"
-ok "pre-packages hook warns when brew fails"
+# Run the real hook with one disposable link and no macOS settings.
+hook=$(cd "$tmp_home" && pwd -P)/pre-packages
+hook_mise=$(command -v mise) || fail "pre-packages needs mise"
+mkdir -p "$hook/bin" "$hook/home"
+cp bin/brew-packages "$hook/bin/"
+: >"$hook/Brewfile"
+hook_run=$(yq -e -p toml -o json -I=0 '.bootstrap.hooks."pre-packages".run' mise.toml) \
+  || fail "missing pre-packages hook"
+cat >"$hook/mise.toml" <<EOF
+[bootstrap.hooks.pre-packages]
+run = $hook_run
+[dotfiles]
+"~/linked" = "Brewfile"
+[tasks.bootstrap]
+run = "touch completed"
+EOF
+cat >"$hook/brew" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "bundle check") exit 1 ;;
+  "bundle install") touch attempted; test -f ready ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$hook/brew"
+hook_run() {
+  (cd "$hook" && env -i HOME="$hook/home" TERM=xterm-256color PATH=/usr/bin:/bin \
+    MISE_CEILING_PATHS="${hook%/*}" MISE_OFFLINE=1 MISE_TASK_RUN_AUTO_INSTALL=false \
+    DOTFILES_WORKBREW_BREW="$hook/brew" DOTFILES_HOMEBREW_BREW="$hook/missing" \
+    "$hook_mise" "$@") </dev/null >"$hook/out" 2>&1
+}
+hook_run trust "$hook/mise.toml" || fail "pre-packages trust: $(cat "$hook/out")"
+hook_run bootstrap --yes && fail "bootstrap did not report a brew failure: $(cat "$hook/out")"
+[ -f "$hook/attempted" ] && [ ! -L "$hook/home/linked" ] && [ ! -e "$hook/completed" ] \
+  || fail "bootstrap did not stop at brew: $(cat "$hook/out")"
+touch "$hook/ready"
+hook_run bootstrap --yes && [ -L "$hook/home/linked" ] && [ -f "$hook/completed" ] \
+  || fail "bootstrap retry: $(cat "$hook/out")"
+ok "a failed Brewfile install stops bootstrap until retry"
 
 # update:apps quits LibreWolf before brew replaces its bundle, and reopens it
 # after. It restarts an AeroSpace server whose version differs from its
@@ -914,13 +940,8 @@ for file in "$kj"/*/keychain-ca-*; do
 done
 ok "certificate rotation, JDK refresh and removal"
 
-# setup-git and install.sh, run for real in a temp HOME. The forge CLIs,
-# ssh-keygen and ssh-add are stubs that log their arguments, so nothing
-# reaches GitHub, GitLab or the keychain. gh and glab keep what they were given
-# in the case's state directory and answer from it, so a rerun sees what the
-# first run did. setup-git's DOTFILES names a directory with no clone, so no
-# remote is flipped. gh and glab sit apart from the others, because the
-# installer must find them only where its brew installed them.
+# setup-git and install.sh share forge state across retries. Only the installer
+# has to get `gh` and `glab` through brew.
 # The git section probes these homes, so the path is physical for the reason
 # it gives there.
 command -v git >/dev/null || fail "setup-git needs Git"
@@ -930,25 +951,41 @@ mkdir -p "$sg/stubs" "$sg/brew-tools"
 cat >"$sg/brew-tools/gh" <<'EOF'
 #!/bin/sh
 echo "gh $*" >>"$SG_LOG"
+if [ -n "${SG_OUT:-}" ] && grep -q Unattended "$SG_OUT"; then exit 2; fi
 case "$1 $2" in
   "auth status") [ -f "$SG_STATE/gh-login" ] ;;
-  "auth login") : >"$SG_STATE/gh-login" ;;
+  "auth login")
+    [ -z "${SG:-}" ] || [ -d "$DOTFILES/.git" ] || exit 2
+    : >"$SG_STATE/gh-login" ;;
+  "auth refresh")
+    [ ! -f "$HOME/.gitconfig-local" ] || exit 2 ;;
+  "config get") cat "$SG_STATE/$3" 2>/dev/null || echo https ;;
+  "config set") echo "$4" >"$SG_STATE/$3" ;;
   "ssh-key list") cat "$SG_STATE/gh-keys" 2>/dev/null || true ;;
-  "ssh-key add") printf '%s %s\n' "$(cut -d' ' -f2 "$3")" "$5" >>"$SG_STATE/gh-keys" ;;
-  "api meta") echo 'ssh-ed25519 AAAAstubhostkey' ;;
+  "ssh-key add")
+    if { [ "$5" = signing ] || [ "${SG_SCOPE:-}" = both ]; } && [ -n "${SG_SCOPE:-}" ] \
+      && [ ! -f "$SG_STATE/scope-$5" ]; then
+      touch "$SG_STATE/scope-$5"
+      echo "missing scope" >&2
+      exit 1
+    fi
+    printf '%s %s\n' "$(cut -d' ' -f2 "$3")" "$5" >>"$SG_STATE/gh-keys" ;;
+  "api meta")
+    [ -z "${SG_META_FAIL:-}" ] || exit 1
+    echo 'ssh-ed25519 AAAAstubhostkey' ;;
 esac
 EOF
-# The installer never loads the overlay's [env], so each script must set glab's
-# env itself. A call without it logs as such and fails the log comparison.
+# The installer never loads the overlay's `[env]`, so setup must set it.
 # SG_GLAB_ADD=taken fails the upload with GitLab's duplicate-key error, and
 # SG_GLAB_ADD=fail with a 401.
 cat >"$sg/brew-tools/glab" <<'EOF'
 #!/bin/sh
+if [ -n "${SG_OUT:-}" ] && grep -q Unattended "$SG_OUT"; then exit 2; fi
 if [ "${GLAB_CONFIG_DIR:-}" = "$HOME/.config/glab-cli" ] && [ "${GLAB_SEND_TELEMETRY:-}" = 0 ] \
   && [ "${GITLAB_HOST:-}" = gitlab.com ]; then
   echo "glab $*" >>"$SG_LOG"
 else
-  echo "glab without its env: $*" >>"$SG_LOG"
+  exit 2
 fi
 case "$1 $2" in
   "config get") if [ -f "$SG_STATE/glab-login" ]; then echo stub-user; fi ;;
@@ -970,52 +1007,140 @@ while [ $# -gt 1 ]; do [ "$1" = -f ] && f=$2; shift; done
 echo stub >"$f"
 echo "ssh-ed25519 AAAAstub-$(basename "$f") stub" >"$f.pub"
 EOF
-printf '#!/bin/sh\necho "ssh-add $*" >>"$SG_LOG"\n' >"$sg/stubs/ssh-add"
+cat >"$sg/stubs/ssh-add" <<'EOF'
+#!/bin/sh
+if [ -n "${SG_OUT:-}" ] && grep -q Unattended "$SG_OUT"; then exit 2; fi
+test "$1" = --apple-use-keychain && test -f "$2" || exit 2
+echo "ssh-add $*" >>"$SG_LOG"
+EOF
 chmod +x "$sg"/stubs/* "$sg"/brew-tools/*
-# The installer's own stubs, kept off setup-git's PATH. sudo logs all but the
-# keepalive's -n calls. sleep is short, so the keepalive loop ends a second
-# after the installer does instead of a minute.
+# Redirect the two fixed system paths only in the disposable installer.
 mkdir -p "$sg/install-stubs"
-printf '#!/bin/sh\n[ "$1" = -n ] || echo "sudo $*" >>"$SG_LOG"\n' >"$sg/install-stubs/sudo"
-printf '#!/bin/sh\nexec /bin/sleep 1\n' >"$sg/install-stubs/sleep"
-# A run that reached Homebrew's installer logs its fetch and gets nothing,
-# so no case can install Homebrew for real.
-printf '#!/bin/sh\necho "curl $*" >>"$SG_LOG"\nexit 22\n' >"$sg/install-stubs/curl"
-# Installed at ~/.local/bin/mise, where the installer looks. x runs the tool
-# through to its stub, and anything else only logs. SG_ENV_LOG gets the
-# three settings and aube's two switches each call ran under.
+sed 's|/Library/Developer/CommandLineTools|$SG_STATE/clt|g
+     s|/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress|$SG_STATE/placeholder|g' \
+  install.sh >"$sg/install.sh"
+cat >"$sg/install-stubs/sudo" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -v) ! grep -q Unattended "$SG_OUT" || exit 2; touch "$SG_STATE/approved" ;;
+  -n) test -f "$SG_STATE/approved" ;;
+  softwareupdate|xcode-select) exec "$@" ;;
+  *) exit 2 ;;
+esac
+EOF
+cat >"$sg/install-stubs/softwareupdate" <<'EOF'
+#!/bin/sh
+set -eu
+test -f "$SG_STATE/approved" && test -f "$SG_STATE/placeholder" || exit 2
+case "$1" in
+  -l) if [ -z "${SG_MANUAL:-}" ]; then echo '* Label: Command Line Tools for Xcode'; fi ;;
+  -i) touch "$SG_STATE/installed" ;;
+esac
+EOF
+cat >"$sg/install-stubs/xcode-select" <<'EOF'
+#!/bin/sh
+set -eu
+case "$1" in
+  --switch) test -f "$SG_STATE/installed" ;;
+  --install) ! grep -q Unattended "$SG_OUT" || exit 2; touch "$SG_STATE/manual" ;;
+  *) exit 2 ;;
+esac
+mkdir -p "$SG_STATE/clt/usr/bin"
+ln -s /usr/bin/git "$SG_STATE/clt/usr/bin/git"
+EOF
+cat >"$sg/install-stubs/curl" <<'EOF'
+#!/bin/sh
+echo "curl $*" >>"$SG_LOG"
+test -x "$SG_STATE/clt/usr/bin/git" || exit 22
+case "$2" in
+  https://mise.run)
+    echo 'mkdir -p "$HOME/.local/bin" && cp "$SG/install-stubs/mise" "$HOME/.local/bin/mise"' ;;
+  */Homebrew/install/*)
+    echo 'test "$NONINTERACTIVE" = 1 && mkdir -p "${DOTFILES_HOMEBREW_BREW%/*}" && cp "$SG/brew-stub" "$DOTFILES_HOMEBREW_BREW"' ;;
+  *) exit 22 ;;
+esac
+EOF
+cat >"$sg/install-stubs/git" <<'EOF'
+#!/bin/sh
+set -eu
+test -x "$SG_STATE/clt/usr/bin/git"
+case "$1" in
+  clone)
+    echo "clone $2" >>"$SG_LOG"
+    case "$2" in
+      https://github.com/*/dotfiles.git) test "$3" = "$DOTFILES" ;;
+      git@github.com:*/dotfiles-scratch.git)
+        test "$3" = "$DOTFILES/.scratch"
+        test -L "$HOME/.ssh/config"
+        case "$GIT_SSH_COMMAND" in *BatchMode=yes*) ;; *) exit 2 ;; esac
+        test -z "${SG_TRACKER_FAIL:-}" || exit 1 ;;
+      *) exit 1 ;;
+    esac
+    /usr/bin/git clone -q "$SG/source" "$3"
+    /usr/bin/git -C "$3" remote set-url origin "$2" ;;
+  *) case " $* " in *" pull "*|*" fetch "*) echo "pull" >>"$SG_LOG"; exit 2 ;; esac
+     exec /usr/bin/git "$@" ;;
+esac
+EOF
+# Trust and bootstrap must see the completed identity and no terminal input.
 cat >"$sg/install-stubs/mise" <<'EOF'
 #!/bin/sh
+set -eu
 echo "mise $*" >>"$SG_LOG"
-echo "track=${MISE_USE_VERSIONS_HOST_TRACK-unset} warn=${MISE_DISABLE_UPDATE_WARNING-unset} age=${MISE_MINIMUM_RELEASE_AGE-unset} aube=${AUBE_DISABLE_SPECULATIVE_TLS-unset} advisory=${AUBE_ADVISORY_CHECK-unset}" >>"$SG_ENV_LOG"
-if [ "$1" = x ]; then
-  while [ "$1" != -- ]; do shift; done
-  shift
-  exec "$@"
-fi
+test "$MISE_USE_VERSIONS_HOST_TRACK" = false
+test "$MISE_DISABLE_UPDATE_WARNING" = 1
+test "$MISE_MINIMUM_RELEASE_AGE" = 7d
+test "$AUBE_DISABLE_SPECULATIVE_TLS" = 1
+test -z "${AUBE_ADVISORY_CHECK:-}${MISE_USE_VERSIONS_HOST:-}"
+grep -q Unattended "$SG_OUT"
+test ! -t 0
+test "$GIT_TERMINAL_PROMPT" = 0
+test "$SUDO_ASKPASS" = /usr/bin/false
+test -f "$HOME/.gitconfig-local"
+test -s "$HOME/.ssh/known_hosts"
+grep -q authentication "$SG_STATE/gh-keys"
+grep -q signing "$SG_STATE/gh-keys"
+case "$1" in
+  trust) echo "$2" >>"$SG_STATE/trusted" ;;
+  -C)
+    test "$2" = "$DOTFILES"
+    test "$3 $4" = "bootstrap --yes"
+    if grep -q work "$HOME/.config/mise/miserc.toml"; then
+      test -s "$SG_STATE/glab-keys"
+      grep -q '^export$' "$SG_LOG"
+    fi
+    brew --prefix
+    test -z "${SG_FAIL_BOOTSTRAP:-}" || exit 19
+    if [ -z "${SG_NO_LINK:-}" ]; then ln -sf "$DOTFILES/config/ssh/config" "$HOME/.ssh/config"; fi ;;
+  *) exit 2 ;;
+esac
 EOF
-# Copied into each fake clone, since the real export reads this Mac's
-# keychain. It logs whether COLIMA_HOME already existed, since the export
-# writes Lima's override only then. Kept off PATH, so a bare keychain-ca
-# call fails here as it would on a real Mac.
-mkdir -p "$sg/clone-stubs"
-cat >"$sg/clone-stubs/keychain-ca" <<'EOF'
+mkdir -p "$sg/source/bin" "$sg/source/config/ssh"
+cp config/ssh/config "$sg/source/config/ssh/"
+cp bin/setup-git "$sg/source/bin/"
+cp "$sg/install.sh" "$sg/source/"
+cat >"$sg/source/bin/keychain-ca" <<'EOF'
 #!/bin/sh
-state=missing
-[ -d "${COLIMA_HOME:-/nonexistent}" ] && state=exists
-echo "keychain-ca $* COLIMA_HOME=${COLIMA_HOME-unset} $state" >>"$SG_LOG"
+set -eu
+test "$1" = export
+test "$COLIMA_HOME" = "$HOME/.local/share/colima"
+test -d "$COLIMA_HOME"
+for f in mise.toml mise.work.toml mise.personal.toml config/mise/config.toml config/mise/config.work.toml config/mise/config.personal.toml; do
+  grep -Fxq "$DOTFILES/$f" "$SG_STATE/trusted"
+done
+echo export >>"$SG_LOG"
 EOF
-# Copied to a case's workbrew/bin/brew or homebrew/bin/brew, and logged under
-# that name. Either one installs into the case's Homebrew prefix, as
-# Workbrew's brew does into /opt/homebrew.
-cat >"$sg/brew-stub" <<EOF
+# Both brew executables put tools in the Homebrew prefix.
+cat >"$sg/brew-stub" <<'EOF'
 #!/bin/sh
-case "\$0" in */workbrew/bin/brew) name=workbrew ;; *) name=homebrew ;; esac
-echo "\$name \$*" >>"\$SG_LOG"
-case "\$*" in "install gh" | "install glab")
-  prefix=\$(cd "\$(dirname "\$0")/../.." && pwd)/homebrew
-  mkdir -p "\$prefix/bin"
-  ln -s "$sg/brew-tools/\$2" "\$prefix/bin/\$2" ;;
+set -eu
+test -x "$SG_STATE/clt/usr/bin/git"
+case "$0" in */workbrew/bin/brew) name=workbrew ;; *) name=homebrew ;; esac
+echo "$name $*" >>"$SG_LOG"
+case "$*" in "install gh" | "install glab")
+  dest=${DOTFILES_HOMEBREW_BREW%/*}
+  mkdir -p "$dest"
+  ln -s "$SG/brew-tools/$2" "$dest/$2" ;;
 esac
 EOF
 chmod +x "$sg"/install-stubs/* "$sg/brew-stub"
@@ -1048,59 +1173,32 @@ sg_install() { # $1: case name, then NAME=value pairs
   c=$sg/$1
   shift
   : >"$c/log"
-  : >"$c/env-log"
-  mkdir -p "$c/home/.local/bin" "$c/clone/.git" "$c/clone/.scratch/.git" "$c/clone/bin"
-  cp "$sg/install-stubs/mise" "$c/home/.local/bin/mise"
-  cp "$sg/clone-stubs/keychain-ca" "$c/clone/bin/keychain-ca"
-  # The clone and the scratch clone already exist, so the installer clones
-  # nothing. The Command Line Tools check reads the real /Library, and
-  # smoke cannot run on a Mac without them. The brews are the case's, from
-  # sg_brews, so this Mac's own brew, gh and glab stay out of it.
-  (cd "$c" && env -i PATH="$sg/install-stubs:$sg/stubs:/usr/bin:/bin" HOME="$c/home" SG_LOG="$c/log" \
-    SG_ENV_LOG="$c/env-log" SG_STATE="$c/state" DOTFILES="$c/clone" \
+  : >"$c/state/trusted"
+  (cd "$c" && env -i TERM=xterm-256color GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
+    PATH="$sg/install-stubs:$sg/stubs:/usr/bin:/bin" HOME="$c/home" SG_LOG="$c/log" \
+    SG="$sg" SG_OUT="$c/out" SG_STATE="$c/state" DOTFILES="$c/clone" \
     DOTFILES_WORKBREW_BREW="$c/workbrew/bin/brew" DOTFILES_HOMEBREW_BREW="$c/homebrew/bin/brew" "$@" \
-    sh "$root/install.sh" </dev/null >"$c/out" 2>&1)
-}
-sg_install_tail() { # $1: case name, $2: work or personal; what every installer run ends with
-  printf 'mise trust %s\n' "$sg/$1/clone/mise.toml" "$sg/$1/clone/mise.work.toml" \
-    "$sg/$1/clone/mise.personal.toml" "$sg/$1/clone/config/mise/config.toml" \
-    "$sg/$1/clone/config/mise/config.work.toml" "$sg/$1/clone/config/mise/config.personal.toml"
-  if [ "$2" = work ]; then
-    printf 'keychain-ca export COLIMA_HOME=%s exists\n' "$sg/$1/home/.local/share/colima"
-  fi
-  printf 'mise -C %s bootstrap --yes\nmise -C %s run setup-git\n' "$sg/$1/clone" "$sg/$1/clone"
-}
-# Every stub mise call, the first one included, ran under the manifest's
-# settings, so none fell back to mise's defaults before bootstrap links them.
-sg_install_age=$(yq -e -p toml -oy '.settings.minimum_release_age' config/mise/config.toml) \
-  || fail "config/mise/config.toml has no minimum_release_age"
-sg_install_env_ok() { # $1: case
-  calls=$(grep -c '^mise ' "$sg/$1/log") || true
-  [ "$calls" -gt 0 ] || fail "install.sh $1 never called mise"
-  lines=$(grep -c '' "$sg/$1/env-log") || true
-  other=$(grep -cvxF "track=false warn=1 age=$sg_install_age aube=1 advisory=unset" "$sg/$1/env-log") || true
-  [ "$lines" = "$calls" ] && [ "$other" = 0 ] || fail "install.sh $1 called mise $calls times, under:
-$(cat "$sg/$1/env-log")"
+    /usr/bin/python3 -IB - "$sg/install.sh" >"$c/out" 2>&1 <<'PY'
+import os, pty, subprocess, sys
+stdin = subprocess.DEVNULL
+if "SG_INPUT" in os.environ:
+    master, stdin = pty.openpty()
+    os.write(master, os.environ["SG_INPUT"].encode())
+args = os.environ.get("SG_ARGS", "").split()
+sys.exit(subprocess.run(["sh", sys.argv[1], *args], stdin=stdin, timeout=15).returncode)
+PY
+  )
 }
 sg_snap() { # Every file in the case's HOME with its checksum.
   (cd "$sg/$1/home" && find . \( -type f -o -type l \) -exec cksum {} + | sort)
-}
-sg_file_is() { # $1: case, $2: file under HOME, $3: its expected content
-  [ "$(cat "$sg/$1/home/$2" 2>/dev/null)" = "$3" ] \
-    || fail "setup-git $1: ~/$2 is:
-$(cat "$sg/$1/home/$2" 2>&1)"
-}
-sg_log_is() { # $1: case, $2: the log it must have written
-  [ "$(cat "$sg/$1/log")" = "$2" ] || fail "case $1 logged:
-$(cat "$sg/$1/log")"
 }
 # A rerun needs no identity input and must not replace keys or register them again.
 sg_rerun_quiet() { # $1: case, then sg_run's arguments
   before=$(sg_snap "$1")
   sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git $1 rerun exited nonzero: $(cat "$sg/$1/out")"
   [ "$(sg_snap "$1")" = "$before" ] || fail "setup-git $1 rerun changed files"
-  if grep -Eq 'auth login|ssh-key add|^ssh-' "$sg/$1/log"; then
-    fail "setup-git $1 repeated login or key setup"
+  if grep -Eq 'auth login|ssh-key add|^ssh-|gh config set' "$sg/$1/log"; then
+    fail "setup-git $1 repeated login, key or protocol setup"
   fi
 }
 sg_host=$(hostname)
@@ -1116,6 +1214,7 @@ before=$(sg_snap personal-fresh)
 sg_run "$@" sh "$root/bin/setup-git" --dry-run || fail "setup-git personal-fresh --dry-run exited nonzero: $(cat "$sg/personal-fresh/out")"
 [ "$(sg_snap personal-fresh)" = "$before" ] || fail "setup-git personal-fresh --dry-run changed files"
 sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git personal-fresh exited nonzero: $(cat "$sg/personal-fresh/out")"
+[ "$(cat "$sg/personal-fresh/state/git_protocol")" = ssh ] || fail "setup-git left GitHub on HTTPS"
 [ -e "$h/.ssh/id_ed25519_gitlab" ] && fail "setup-git personal-fresh made a GitLab key"
 sg_rerun_quiet personal-fresh
 ok "setup-git, a fresh personal Mac"
@@ -1206,161 +1305,118 @@ sh "$root/config/git/check-commit-msg" "$cm/verbose" || fail "commit-msg read th
 rm -rf "$cm"
 ok "commit-msg hook"
 
-# The installer through to its last step, against the stub mise. A personal
-# Mac with only Homebrew's brew installs gh through it, never calls glab and
-# gets no GitLab key.
+# Installer cases use an empty home unless they retry a previous run.
+sg_git() { env -i PATH=/usr/bin:/bin HOME="$sg" GIT_CONFIG_NOSYSTEM=1 git -C "$@"; }
+sg_git "$sg/source" init -q
+sg_git "$sg/source" add .
+sg_git "$sg/source" -c user.name=Test -c user.email="$work_mail" commit -qm fixture
+
+sg_case no-terminal work
+sg_install no-terminal SG_MANUAL=1 && fail "installer skipped the developer tools wait"
+grep -qi 'Command Line Tools' "$c/out" && grep -Fq '/bin/bash -c "$(curl -fsSL ' "$c/out" \
+  && [ ! -e "$c/state/placeholder" ] && [ ! -s "$c/log" ] \
+  || fail "installer did not stop cleanly before downloads: $(cat "$c/out")"
+ok "installer requires a terminal for the manual developer tools wait"
+
+sg_case dry ""
+sg_install dry DOTFILES_WORK=1 SG_ARGS=--dry-run || fail "installer dry run: $(cat "$c/out")"
+[ ! -s "$c/log" ] && [ ! -e "$c/state/approved" ] && [ ! -e "$c/clone" ] && [ -z "$(sg_snap dry)" ] \
+  && grep -q 'bin/setup-git' "$c/out" && grep -q 'bootstrap --yes' "$c/out" \
+  || fail "installer dry run changed state or omitted Git setup or bootstrap"
+sg_install dry DOTFILES_WORK=1 SG_ARGS='--dry-run --bogus' && fail "installer accepted extra arguments"
+ok "installer dry run leaves the home and checkout untouched"
+
 sg_case install-personal ""
 sg_brews install-personal homebrew
-h=$sg/install-personal/home
-sg_install install-personal DOTFILES_WORK=0 GIT_NAME='Test Person' GIT_EMAIL="$personal_mail" \
-  || fail "install.sh personal exited nonzero: $(cat "$sg/install-personal/out")"
-sg_log_is install-personal "sudo -v
-homebrew install gh
-gh auth status
-gh auth login -w -p ssh --skip-ssh-key -s admin:public_key,admin:ssh_signing_key
-ssh-keygen -t ed25519 -C $personal_mail -f $h/.ssh/id_ed25519_github
-ssh-add --apple-use-keychain $h/.ssh/id_ed25519_github
-$(sg_install_tail install-personal personal)"
-[ -e "$h/.ssh/id_ed25519_gitlab" ] && fail "install.sh personal made a GitLab key"
-[ -e "$h/.local/share/colima" ] && fail "install.sh personal made ~/.local/share/colima"
-sg_file_is install-personal .config/mise/miserc.toml 'env = ["personal"]'
-sg_install_env_ok install-personal
-ok "install.sh, a personal Mac"
+sg_install install-personal DOTFILES_WORK=0 GIT_NAME=Test GIT_EMAIL="$personal_mail" SG_META_FAIL=1 \
+  && fail "installer ignored failure to fetch GitHub host keys"
+grep -q '^gh api meta' "$c/log" && ! grep -q '^mise ' "$c/log" \
+  || fail "installer continued without GitHub host keys: $(cat "$c/out")"
+sg_install install-personal || fail "installer with Homebrew: $(cat "$c/out")"
+grep -q '^homebrew --prefix' "$c/log" && ! grep -Eq '^glab |^export$' "$c/log" \
+  && [ ! -e "$c/home/.ssh/id_ed25519_gitlab" ] && [ ! -e "$c/home/.local/share/colima" ] \
+  || fail "personal installer used the wrong brew or ran work setup"
+ok "installer with Homebrew retries GitHub host key setup"
 
-# The work Mac, fresh: the GitLab login right after the work question, the
-# GitLab key right after the GitHub key, then setup-git uploads it. Both brews
-# exist, and gh and glab come from Workbrew's. A rerun of both asks for nothing,
-# sends nothing and installs nothing.
+sg_case refused ""
+sg_install refused DOTFILES_WORK=1 GIT_NAME=Test GIT_EMAIL="$work_mail" SG_GLAB_ADD=fail \
+  && fail "installer ignored a refused GitLab upload"
+grep -q '^glab ssh-key add ' "$c/log" && grep -q 'setup-git' "$c/out" && grep -q 'sh install.sh' "$c/out" \
+  && [ -d "$c/clone/.git" ] && [ ! -e "$c/home/.gitconfig-local" ] \
+  && ! grep -Eq 'Unattended|Restart now' "$c/out" && ! grep -q '^mise ' "$c/log" \
+  || fail "installer did not stop at Git setup with a local retry: $(cat "$c/out")"
+ok "installer stops on refused registration after cloning"
+
+sg_case scopes personal
+sg_install scopes GIT_NAME=Test GIT_EMAIL="$personal_mail" SG_SCOPE=both \
+  && fail "installer repeated a refused GitHub permission retry"
+[ "$(grep -c '^gh auth refresh' "$c/log")" = 1 ] && [ ! -e "$c/home/.gitconfig-local" ] \
+  || fail "installer did not stop after one GitHub permission retry"
+
 sg_case install-work ""
 sg_brews install-work workbrew homebrew
-h=$sg/install-work/home
-sg_install install-work DOTFILES_WORK=1 GIT_NAME='Test Person' GIT_EMAIL="$work_mail" \
-  || fail "install.sh work exited nonzero: $(cat "$sg/install-work/out")"
-sg_log_is install-work "sudo -v
-workbrew install gh
-gh auth status
-gh auth login -w -p ssh --skip-ssh-key -s admin:public_key,admin:ssh_signing_key
-workbrew install glab
-glab config get user --host gitlab.com
-glab auth login --hostname gitlab.com --web -g ssh
-ssh-keygen -t ed25519 -C $work_mail -f $h/.ssh/id_ed25519_github
-ssh-add --apple-use-keychain $h/.ssh/id_ed25519_github
-ssh-keygen -t ed25519 -C $work_mail -f $h/.ssh/id_ed25519_gitlab
-ssh-add --apple-use-keychain $h/.ssh/id_ed25519_gitlab
-$(sg_install_tail install-work work)"
-sg_file_is install-work .config/mise/miserc.toml 'env = ["work"]'
-sg_install_env_ok install-work
-[ -d "$h/.local/share/colima" ] || fail "install.sh work made no ~/.local/share/colima"
-# What the stub mise's `run setup-git` stands for.
-set -- install-work GIT_NAME='Test Person' GIT_EMAIL="$work_mail" GIT_PROFILES=
-sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git install-work exited nonzero: $(cat "$sg/install-work/out")"
-sg_log_is install-work "gh auth status
-gh ssh-key list
-gh ssh-key add $h/.ssh/id_ed25519_github.pub --type authentication --title $sg_host
-gh ssh-key list
-gh ssh-key add $h/.ssh/id_ed25519_github.pub --type signing --title $sg_host
-glab config get user --host gitlab.com
-glab ssh-key list --per-page 100
-glab ssh-key add $h/.ssh/id_ed25519_gitlab.pub --title $sg_host --usage-type auth_and_signing
-gh config set git_protocol ssh
-gh api meta --jq .ssh_keys[]"
-[ "$(git config --file "$h/.gitconfig-local" user.signingkey)" = "$h/.ssh/id_ed25519_gitlab.pub" ] \
-  || fail "setup-git install-work: ~/.gitconfig-local does not sign with the GitLab key"
-# The rerun names no env and has no terminal, so only miserc can answer.
+# Return finishes the manual install. The next three lines answer Git setup.
+if sg_install install-work DOTFILES_WORK=1 SG_MANUAL=1 SG_SCOPE=1 SG_FAIL_BOOTSTRAP=1 SG_INPUT="
+Test
+$work_mail
+
+"; then
+  fail "installer ignored a failed bootstrap"
+else
+  code=$?
+fi
+[ "$code" = 19 ] && [ -f "$c/state/manual" ] && [ ! -e "$c/state/placeholder" ] \
+  && [ "$(grep -c '^gh auth refresh' "$c/log")" = 1 ] && [ "$(grep -c '^ssh-add ' "$c/log")" = 2 ] \
+  && grep -q '^workbrew --prefix' "$c/log" && ! grep -q '^homebrew ' "$c/log" \
+  && grep -q 'bootstrap' "$c/out" && grep -Fq "$c/clone" "$c/out" && grep -q 'sh install.sh' "$c/out" \
+  && ! grep -Eq 'Restart now' "$c/out" && ! grep -q '^clone git@' "$c/log" \
+  || fail "installer did not stop at bootstrap with Workbrew: $(cat "$c/out")"
+ok "installer finishes prompts before trust, export and bootstrap"
+
+case "$(sg_git "$c/clone" remote get-url origin)" in
+  git@github.com:*/dotfiles.git) ;;
+  *) fail "installer did not switch the HTTPS clone to SSH" ;;
+esac
+sg_git "$c/clone" remote set-url origin https://example.invalid/other.git
+sg_retry() {
+  sg_install install-work "$@" || fail "installer retry: $(cat "$c/out")"
+  if grep -Eq '^pull|^curl |^clone https:|auth (login|refresh)|ssh-key add|^ssh-|gh config set' "$c/log"; then
+    fail "installer retry repeated setup"
+  fi
+  [ "$(sg_git "$c/clone" remote get-url origin)" = https://example.invalid/other.git ] \
+    || fail "installer changed an unrelated origin"
+}
+sg_retry SG_NO_LINK=1
+grep -q '^clone git@' "$c/log" && fail "installer attempted tracker before SSH link"
+sg_retry SG_TRACKER_FAIL=1 SG_INPUT=
+grep -q '^clone git@' "$c/log" && grep -q 'scratch' "$c/out" && [ ! -e "$c/clone/.scratch" ] \
+  || fail "installer did not report tracker failure"
 before=$(sg_snap install-work)
-sg_install install-work \
-  || fail "install.sh work rerun exited nonzero: $(cat "$sg/install-work/out")"
-sg_log_is install-work "sudo -v
-gh auth status
-glab config get user --host gitlab.com
-$(sg_install_tail install-work work)"
-[ "$(sg_snap install-work)" = "$before" ] || fail "install.sh work rerun changed files"
-[ -d "$h/.local/share/colima" ] || fail "install.sh work rerun removed ~/.local/share/colima"
-sg_rerun_quiet install-work
-ok "install.sh and setup-git, the work Mac"
+sg_retry
+[ -d "$c/clone/.scratch/.git" ] && [ "$(sg_snap install-work)" = "$before" ] \
+  || fail "tracker retry failed or changed the existing setup"
+sg_retry
+grep -q '^clone ' "$c/log" && fail "installer repeated a successful clone"
+ok "installer reuses Git setup and retries only the missing tracker after SSH setup"
 
 # miserc is the one answer to which Mac this is. DOTFILES_WORK only seeds it,
 # so one that contradicts it, a miserc env naming neither or both, or a DOTFILES_WORK
 # that is neither 1 nor 0 stops the installer before the password prompt.
 for conflict in \
-  'personal:DOTFILES_WORK=1:DOTFILES_WORK=1, but' \
-  'work:DOTFILES_WORK=0:DOTFILES_WORK=0, but' \
-  'other:DOTFILES_WORK=1:sets env to neither work nor personal' \
-  'work", "personal:DOTFILES_WORK=1:names both work and personal' \
-  ':DOTFILES_WORK=yes:DOTFILES_WORK must be 1 or 0'
+  'personal:DOTFILES_WORK=1' \
+  'work:DOTFILES_WORK=0' \
+  'other:DOTFILES_WORK=1' \
+  'work", "personal:DOTFILES_WORK=1' \
+  ':DOTFILES_WORK=yes'
 do
   miserc_env=${conflict%%:*} rest=${conflict#*:}
   sg_case install-conflict "$miserc_env"
   before=$(sg_snap install-conflict)
-  sg_install install-conflict "${rest%%:*}" GIT_EMAIL=e@example.com \
-    && fail "install.sh ran with miserc env '$miserc_env' and ${rest%%:*}"
-  grep -qF "${rest#*:}" "$sg/install-conflict/out" \
-    || fail "install.sh stopped without saying '${rest#*:}': $(cat "$sg/install-conflict/out")"
-  sg_log_is install-conflict ""
-  # sg_install adds the stub mise, which is the case's own file, not the installer's.
-  [ "$(sg_snap install-conflict | grep -v '/.local/bin/mise$')" = "$before" ] \
-    || fail "install.sh changed files before stopping on miserc env '$miserc_env' and ${rest%%:*}"
+  sg_install install-conflict "$rest" && fail "installer accepted $conflict"
+  [ ! -e "$c/state/approved" ] && [ "$(sg_snap install-conflict)" = "$before" ] \
+    || fail "installer changed files or requested sudo before refusing $conflict"
 done
 ok "install.sh, miserc decides the env"
-
-# Both brews missing on the personal run, and only Workbrew's on the work run,
-# so only the personal one prints Homebrew's installer. A dry run never
-# calls the stub.
-dry_brew=$tmp_home/dry-brew
-mkdir -p "$dry_brew/workbrew/bin"
-printf '#!/bin/sh\nexit 1\n' >"$dry_brew/workbrew/bin/brew"
-chmod +x "$dry_brew/workbrew/bin/brew"
-dry_installer='+ NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-out=$(HOME=$tmp_home DOTFILES=$root DOTFILES_WORK=0 GIT_NAME=Test GIT_EMAIL=test@example.com GIT_PROFILES= \
-  DOTFILES_WORKBREW_BREW="$dry_brew/missing/workbrew" DOTFILES_HOMEBREW_BREW="$dry_brew/homebrew/bin/brew" \
-  sh install.sh --dry-run) || fail "install.sh --dry-run"
-for want in "$dry_installer" "+ (brew is $dry_brew/homebrew/bin/brew)" "+ $dry_brew/homebrew/bin/brew install gh"; do
-  echo "$out" | grep -qxF -- "$want" || fail "install: a dry run with no brew did not print '$want': $out"
-done
-# install.sh copies bin/brew-packages's brew pick, so the two installer lines
-# must not drift apart.
-[ "$(grep -h '^ *installer=' install.sh | sed 's/^ *//')" = "$(grep -h '^ *installer=' bin/brew-packages | sed 's/^ *//')" ] \
-  || fail "install: install.sh and bin/brew-packages run different Homebrew installers"
-echo "$out" | grep -q 'ssh-keygen' || fail "install: key generation missing"
-echo "$out" | grep -q 'bootstrap --yes' || fail "install: bootstrap command missing"
-echo "$out" | grep -q 'run setup-git' || fail "install: setup-git command missing"
-echo "$out" | grep -q 'env = \["work"\]' && fail "install: wrote the work overlay on a personal answer"
-echo "$out" | grep -q 'env = \["personal"\]' || fail "install: personal answer did not write miserc.toml"
-echo "$out" | grep -qE 'glab|gitlab' && fail "install: a personal dry run names glab or the GitLab key"
-echo "$out" | grep -qE 'keychain-ca|colima' && fail "install: a personal dry run exports the keychain's CAs or makes COLIMA_HOME"
-out=$(HOME=$tmp_home DOTFILES=$root DOTFILES_WORK=1 GIT_NAME=Test GIT_EMAIL=test@example.com GIT_PROFILES= \
-  DOTFILES_WORKBREW_BREW="$dry_brew/workbrew/bin/brew" DOTFILES_HOMEBREW_BREW="$dry_brew/homebrew/bin/brew" \
-  sh install.sh --dry-run 2>&1) || fail "install.sh --dry-run (work)"
-for want in "+ (brew is $dry_brew/workbrew/bin/brew)" "+ $dry_brew/workbrew/bin/brew install gh" \
-  "+ $dry_brew/workbrew/bin/brew install glab"; do
-  echo "$out" | grep -qxF -- "$want" || fail "install: a dry run with Workbrew's brew did not print '$want': $out"
-done
-echo "$out" | grep -qF 'Homebrew/install' && fail "install: a dry run with Workbrew's brew printed Homebrew's installer"
-hint='mise x claude -- claude'
-echo "$out" | grep -qF -- "$hint" && fail "install: a clean dry run printed the failure hint"
-# An empty DOTFILES_WORK with no terminal to ask forces a failure.
-if fail_out=$(HOME=$tmp_home DOTFILES=$root DOTFILES_WORK= GIT_NAME=Test GIT_EMAIL=test@example.com GIT_PROFILES= \
-  sh install.sh --dry-run 2>&1 </dev/null); then
-  fail "install: a failed run exited 0"
-fi
-echo "$fail_out" | grep -qF -- "~/.local/bin/$hint" || fail "install: a failed run printed no mise claude hint"
-echo "$out" | grep -q 'env = \["work"\]' || fail "install: work answer did not write miserc.toml"
-echo "$out" | grep -qF 'glab auth login --hostname gitlab.com --web -g ssh' || fail "install: work dry run prints no GitLab login"
-echo "$out" | grep -qF "ssh-keygen -t ed25519 -C test@example.com -f $tmp_home/.ssh/id_ed25519_gitlab" \
-  || fail "install: work dry run prints no GitLab key"
-echo "$out" | grep -q 'env = \["personal"\]' && fail "install: wrote the personal overlay on a work answer"
-echo "$out" | grep -qxF "+ mkdir -p $tmp_home/.local/share/colima" || fail "install: work dry run makes no COLIMA_HOME"
-echo "$out" | grep -qxF "+ env COLIMA_HOME=$tmp_home/.local/share/colima sh $root/bin/keychain-ca export" \
-  || fail "install: work dry run prints no keychain-ca export"
-# The zsh probe below grants the same trust to its own temp HOME, so without
-# this the probe would stay green while a bootstrapped Mac went back to mise
-# warning on every shell start. Only the work answer reaches this far.
-for f in mise.toml mise.work.toml mise.personal.toml config/mise/config.toml config/mise/config.work.toml \
-         config/mise/config.personal.toml; do
-  echo "$out" | grep -q "mise trust $root/$f" || fail "install: no mise trust for $f"
-done
-sh install.sh --bogus >/dev/null 2>&1 && fail "install: unknown argument accepted"
-ok "install.sh --dry-run"
 
 # The shell, started for real. Grepping a config file for the line that was
 # supposed to set something proves a string is present; `setopt` in a loaded

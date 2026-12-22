@@ -41,11 +41,11 @@ The one-line `bash -c "$(curl ...)"` script that takes a fresh Mac through boots
 _Avoid_: setup script, curl-pipe-bash
 
 **Attended phase**:
-The first minutes of the installer, where a human says whether this is the work Mac unless miserc already does, types the password, logs into GitHub, answers identity questions and lets the SSH key into the keychain. On the work Mac they also log into GitLab and let its own key in.
+The part of the installer that can ask for terminal input. It selects the Mac, obtains sudo approval, finishes the Command Line Tools install and runs `bin/setup-git` in the clone. This includes any GitHub permission retry.
 _Avoid_: interactive part
 
 **Unattended phase**:
-The rest of the installer. Nothing asks; the human can leave.
+The installer closes terminal input, trusts the manifest, exports certificates on the work Mac and runs bootstrap. A failed Brewfile install stops bootstrap. App dialogs can wait. The private tracker clone runs in batch mode after bootstrap links the SSH config.
 _Avoid_: automatic part
 
 **Hook**:

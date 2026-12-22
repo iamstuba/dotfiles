@@ -137,10 +137,7 @@ NSGlobalDomain."com.apple.mouse.scaling" = 1.0              # seeded from a trac
 # [tasks.bootstrap].
 
 [bootstrap.hooks.pre-packages]
-# Installs the Brewfiles. It warns instead of failing, so dotfiles, defaults,
-# mise's tools and the tasks still apply when brew fails. The path is
-# absolute, because a bare one would follow the caller's cwd.
-run = "{{ config_root }}/bin/brew-packages install || echo 'bootstrap: bin/brew-packages install failed; the rest of bootstrap still applies' >&2"
+run = '"{{ config_root }}/bin/brew-packages" install'
 
 [bootstrap.hooks.post-defaults]
 run = "{{ config_root }}/bin/macos-post-defaults"  # a bare relative path would depend on the caller's cwd

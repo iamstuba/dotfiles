@@ -16,8 +16,7 @@ for app in GarageBand iMovie Pages Numbers Keynote \
   "Pages Creator Studio" "Numbers Creator Studio" "Keynote Creator Studio"; do
   if [ -d "/Applications/$app.app" ]; then run rm -rf "/Applications/$app.app"; fi
 done
-# GarageBand's loops are root-owned, so these need sudo; nothing else in
-# bootstrap does.
+# The installer already requested sudo before the unattended phase.
 for dir in "/Library/Application Support/GarageBand" "/Library/Audio/Apple Loops"; do
-  if [ -d "$dir" ]; then run sudo rm -rf "$dir"; fi
+  if [ -d "$dir" ]; then run sudo -n rm -rf "$dir"; fi
 done
