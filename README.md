@@ -93,9 +93,15 @@ A tool set to `latest` stays on the version it first installed. Bootstrap and
 `mise install` keep that version, even one a repo's pin installed, and only
 `update:tools` moves it.
 
-On the work Mac, `update:tools` ends with `ca:refresh`, which re-exports the
-System keychain's CAs and imports them into every mise JDK, so
-`mise run ca:refresh` alone is enough after a CA rotation.
+After a CA rotation, run `mise run ca:refresh` on the work Mac.
+`update:tools` also runs it. It exports the System keychain's CAs and
+updates every mise JDK, including project versions. If an import fails,
+it still tries the other JDKs and reports the failure.
+
+The installer and `ca:refresh` stop before updating certificates if
+`$COLIMA_HOME/_lima/_config/override.yaml` is a link or differs from the
+generated file. Inspect it and move it aside before retrying. Keep local
+settings outside the generated file.
 
 On the work Mac, `update:all` also runs `post-update:claude-denies`, which
 fails when a connector deny in `home/.claude/settings.work.json` matches no
@@ -108,8 +114,8 @@ check recorded, or when no passing run is recorded, and that line never fails
 the task. It then runs `bin/check-cursor`, which fails when a self-update
 shadows the Homebrew cask or the privacy mode is not 1 or 2.
 
-The Colima VM needs `colima restart` when `ca:refresh` prints it as the next
-step. A change to the tracked Colima template reaches an existing VM only
+Run `colima restart` when the certificate export requests it, even if a
+later JDK import fails. A change to the tracked Colima template reaches an existing VM only
 after `colima delete` and a fresh `colima start`.
 
 On a personal Mac, LibreWolf quits during `update:apps` and reopens after it.

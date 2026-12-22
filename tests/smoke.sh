@@ -770,81 +770,87 @@ run post-update:a
 run post-update:b" "update:all: failed: post-update:a"
 ok "update:all runs past a failure but stops on update:dotfiles"
 
-# keychain-ca export runs for real against this Mac's keychains in a temp
-# HOME. It reads public certificates and no secret. A personal Mac has no
-# admin-trusted CA and a work Mac has some, so each branch asserts what that
-# Mac should end with.
-kca=$tmp_home/keychain-ca
-kca_export() { # $1: HOME, $2: COLIMA_HOME or nothing for unset
-  (unset COLIMA_HOME
-   if [ -n "$2" ]; then export COLIMA_HOME="$2"; fi
-   HOME=$1 sh bin/keychain-ca export >"$1/out" 2>"$1/err") \
-    || fail "keychain-ca export: exited nonzero: $(cat "$1/err")"
-}
-kca_certs() { # $1: a PEM file; prints how many certificates it holds
-  grep -c -- '-----BEGIN CERTIFICATE-----' "$1" || true
-}
-mkdir -p "$kca/home/colima"
-kca_export "$kca/home" "$kca/home/colima"
-kca_dir=$kca/home/.local/share/corporate-ca
-[ -f "$kca_dir/extra.pem" ] || fail "keychain-ca export: wrote no extra.pem"
-[ -f "$kca_dir/bundle.pem" ] || fail "keychain-ca export: wrote no bundle.pem"
-/usr/bin/security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain \
-  >"$kca/roots.pem" || fail "keychain-ca export: security could not list the system roots"
-kca_roots=$(kca_certs "$kca/roots.pem")
-kca_extra=$(kca_certs "$kca_dir/extra.pem")
-[ "$(kca_certs "$kca_dir/bundle.pem")" -eq $((kca_roots + kca_extra)) ] \
-  || fail "keychain-ca export: bundle.pem holds $(kca_certs "$kca_dir/bundle.pem") certificates, not $kca_roots system roots plus $kca_extra"
-# The bundle must end with extra.pem byte for byte, or AWS reads other CAs.
-[ "$(tail -c "$(wc -c <"$kca_dir/extra.pem")" "$kca_dir/bundle.pem" | shasum -a 256)" \
-  = "$(shasum -a 256 <"$kca_dir/extra.pem")" ] || fail "keychain-ca export: bundle.pem does not end with extra.pem"
-mkdir -p "$kca/split"
-awk -v d="$kca/split" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/" n ".pem" } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' \
-  "$kca_dir/extra.pem"
-for c in "$kca"/split/*.pem; do
-  [ -f "$c" ] || continue
-  /usr/bin/openssl x509 -noout -text -in "$c" | grep -q 'CA:TRUE' \
-    || fail "keychain-ca export: extra.pem holds a certificate that is not a CA: $(/usr/bin/openssl x509 -noout -subject -in "$c")"
-  /usr/bin/openssl x509 -noout -checkend 0 -in "$c" >/dev/null \
-    || fail "keychain-ca export: extra.pem holds an expired certificate: $(/usr/bin/openssl x509 -noout -subject -in "$c")"
+# The exporter fixes `PATH`, so shadow `security` in a disposable copy.
+for validator in /usr/bin/openssl /usr/bin/plutil /usr/bin/jq; do
+  [ -x "$validator" ] || fail "certificate checks need $validator"
 done
-kca_override=$kca/home/colima/_lima/_config/override.yaml
-if [ "$kca_extra" -gt 0 ]; then
-  kca_files=$(yq -o json -I 0 '.caCerts.files' "$kca_override") \
-    || fail "keychain-ca export: override.yaml is missing or does not parse"
-  [ "$kca_files" = "[\"$kca_dir/extra.pem\"]" ] \
-    || fail "keychain-ca export: override.yaml names $kca_files, not extra.pem's absolute path"
-else
-  [ ! -e "$kca_override" ] || fail "keychain-ca export: wrote override.yaml with no CA to name"
-fi
-grep -q 'restart' "$kca/home/out" && fail "keychain-ca export: asked for a restart with no VM: $(cat "$kca/home/out")"
-# A COLIMA_HOME that does not exist yet is one Colima ignores, so the script
-# must not create it.
-kca_export "$kca/home" "$kca/missing"
-[ ! -e "$kca/missing" ] || fail "keychain-ca export: created a missing COLIMA_HOME"
-grep -q 'restart' "$kca/home/out" && fail "keychain-ca export: asked for a restart with no COLIMA_HOME: $(cat "$kca/home/out")"
-# With a VM, a changed extra.pem asks for a restart and an unchanged one
-# does not. A fresh HOME has no previous extra.pem, which counts as empty.
-mkdir -p "$kca/vm/colima/default"
-kca_export "$kca/vm" "$kca/vm/colima"
-if [ "$kca_extra" -gt 0 ]; then
-  grep -qx '.*colima restart.*' "$kca/vm/out" || fail "keychain-ca export: new CAs and a VM, but no restart line: $(cat "$kca/vm/out")"
-else
-  grep -q 'restart' "$kca/vm/out" && fail "keychain-ca export: no CA changed, but asked for a restart: $(cat "$kca/vm/out")"
-fi
-kca_export "$kca/vm" "$kca/vm/colima"
-grep -q 'restart' "$kca/vm/out" && fail "keychain-ca export: asked for a restart on an unchanged keychain: $(cat "$kca/vm/out")"
-ok "keychain-ca export ($kca_extra CAs)"
+kca=$(cd "$tmp_home" && pwd -P)/ca
+kca_dir=$kca/.local/share/corporate-ca
+kca_vm=$kca/.local/share/colima
+kca_override=$kca_vm/_lima/_config/override.yaml
+mkdir -p "$kca/bin" "$kca_vm" "$kca/.config/mise"
+cat >"$kca/bin/keychain-ca" <<'STUB'
+security() {
+  case "$1 $3" in
+    'trust-settings-export '*)
+      printf '<plist version="1.0"><dict><key>trustList</key><dict><key>%040d</key><dict/></dict></dict></plist>\n' 1 >"$3" ;;
+    'find-certificate -Z')
+      printf 'SHA-1 hash: %040d\n' 1
+      cat "$HOME/current.pem" ;;
+    'find-certificate -p') cat "$HOME/system.pem" ;;
+    *) exit 2 ;;
+  esac
+}
+STUB
+cat bin/keychain-ca >>"$kca/bin/keychain-ca"
+printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=CA:TRUE\n' >"$kca/req.cnf"
+for cert in system first second; do
+  HOME="$kca" /usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$kca/$cert.pem" \
+    -config "$kca/req.cnf" -subj "/CN=$cert" -days 1 2>"$kca/err" \
+    || fail "openssl could not create $cert: $(cat "$kca/err")"
+done
+kca_run() {
+  (cd "$kca" && env -i HOME="$kca" TERM=xterm-256color PATH=/usr/bin:/bin DOTFILES="$kca" \
+    COLIMA_HOME="$kca_vm" "$@") >"$kca/out" 2>&1
+}
+kca_export() { kca_run sh bin/keychain-ca export; }
+kca_mise=$(command -v mise) || fail "ca:refresh needs mise"
+cp config/mise/config.work.toml "$kca/.config/mise/config.work.toml"
+kca_refresh() {
+  kca_run MISE_ENV=work MISE_CEILING_PATHS="$kca" MISE_DATA_DIR="$kca/data" MISE_OFFLINE=1 \
+    MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false "$kca_mise" run ca:refresh
+}
+kca_files() {
+  cmp "$kca/$1.pem" "$kca_dir/extra.pem" || fail "wrong extra CAs after $1"
+  cat "$kca/system.pem" "$kca/$1.pem" | cmp - "$kca_dir/bundle.pem" || fail "wrong CA bundle after $1"
+}
+cp "$kca/first.pem" "$kca/current.pem"
+kca_export || fail "certificate export: $(cat "$kca/out")"
+kca_files first
+[ "$(yq -r '.caCerts.files[]' "$kca_override")" = "$kca_dir/extra.pem" ] \
+  || fail "Lima does not reference extra.pem"
+grep -q 'colima restart' "$kca/out" && fail "export requested a restart without a VM"
+cp "$kca_override" "$kca/generated"
+mkdir "$kca_vm/default"
+rm "$kca_override"
+kca_export || fail "Lima reference repair: $(cat "$kca/out")"
+cmp "$kca/generated" "$kca_override" && grep -q 'colima restart' "$kca/out" \
+  || fail "restoring the missing CA reference did not request a VM restart"
+printf 'mountType: virtiofs\n' >>"$kca_override"
+cp "$kca_override" "$kca/edited"
+cp "$kca/second.pem" "$kca/current.pem"
+if kca_export; then fail "export accepted an edited Lima override"; fi
+cmp "$kca/edited" "$kca_override" || fail "export replaced local Lima settings"
+kca_files first
+: >"$kca/current.pem"
+if kca_refresh; then fail "refresh accepted removal of an edited Lima override"; fi
+grep -q 'override.yaml' "$kca/out" || fail "refresh did not name the override: $(cat "$kca/out")"
+cmp "$kca/edited" "$kca_override" || fail "refresh removed local Lima settings"
+kca_files first
+rm "$kca_override"
+ln -s "$kca/generated" "$kca_override"
+if kca_export || [ ! -L "$kca_override" ]; then fail "export accepted a linked override"; fi
+rm "$kca_override"
+cp "$kca/generated" "$kca_override"
+ok "certificate export protects local Lima settings"
 
-# keychain-ca jdk, through the work overlay's postinstall hook and ca:refresh,
-# against fake JDK homes whose keytool is a stub. The stub logs each call as
-# the JDK's name, the action and the alias, keeps the aliases in a file beside
-# it, and refuses a call real keytool would not take the same way.
-kj=$tmp_home/keychain-ca-jdk
-mkdir -p "$kj/home/.local/share/corporate-ca" "$kj/split"
-cat >"$kj/keytool" <<'STUB'
+# Each disposable JDK keeps the certificates imported by `keytool` under their aliases.
+kj=$kca/data/installs/java
+mkdir -p "$kj/global/bin" "$kj/project/bin"
+cat >"$kj/global/bin/keytool" <<'STUB'
 #!/bin/sh
-home=$(cd "$(dirname "$0")/.." && pwd -P)
+set -eu
+cd "$(dirname "$0")/.."
 op= alias= file=
 args=" $* "
 while [ $# -gt 0 ]; do
@@ -857,112 +863,56 @@ while [ $# -gt 0 ]; do
 done
 case $args in *" -cacerts "*) ;; *) echo "stub: not the JDK's cacerts: $args" >&2; exit 2 ;; esac
 case $args in *" -storepass changeit "*) ;; *) echo "stub: no cacerts password: $args" >&2; exit 2 ;; esac
-touch "$home/aliases"
 case $op in
   list)
-    echo "${home##*/} list" >>"$KT_LOG"
-    echo "Your keystore contains some entries"
-    echo "examplerootca [jdk], Nov 2, 2026, trustedCertEntry, "
-    sed 's/$/, Nov 2, 2026, trustedCertEntry, /' "$home/aliases" ;;
+    echo list >>visits
+    for entry in keychain-ca-*; do
+      if [ -f "$entry" ]; then echo "$entry, trustedCertEntry"; fi
+    done ;;
   importcert)
-    echo "${home##*/} import $alias" >>"$KT_LOG"
-    [ -z "${KT_FAIL:-}" ] || exit 1
+    if [ -f reject ]; then echo "import refused" >&2; exit 1; fi
     case $args in *" -noprompt "*) ;; *) echo "stub: import would prompt" >&2; exit 2 ;; esac
-    # Real keytool imports only a file's first certificate.
-    [ "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$file")" -eq 1 ] || { echo "stub: $file holds more than one certificate" >&2; exit 2; }
-    grep -qxF "$alias" "$home/aliases" && { echo "stub: alias $alias exists" >&2; exit 2; }
-    echo "$alias" >>"$home/aliases" ;;
-  delete)
-    echo "${home##*/} delete $alias" >>"$KT_LOG"
-    grep -vxF "$alias" "$home/aliases" >"$home/aliases.new" || true
-    mv "$home/aliases.new" "$home/aliases" ;;
+    [ ! -e "$alias" ] && [ "$(grep -c 'BEGIN CERTIFICATE' "$file")" = 1 ] || exit 2
+    cp "$file" "$alias" ;;
+  delete) rm "$alias" ;;
   *) echo "stub: unexpected call: $args" >&2; exit 2 ;;
 esac
 STUB
-chmod +x "$kj/keytool"
-kj_jdk() { # $1: a fake JDK home to create
-  mkdir -p "$1/bin"
-  cp "$kj/keytool" "$1/bin/keytool"
+chmod +x "$kj/global/bin/keytool"
+cp "$kj/global/bin/keytool" "$kj/project/bin/keytool"
+ln -s project "$kj/latest"
+kj_has() {
+  cat "$kj/$1"/keychain-ca-* | cmp - "$kca/$2.pem" || fail "$1 JDK does not trust just $2"
 }
-kj_jdk "$kj/jdks/a"
-# Two certificates every Mac has. Their aliases come from the DER's SHA-256,
-# not from the fingerprint the script reads.
-/usr/bin/security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain >"$kj/roots.pem"
-awk -v d="$kj/split" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/" n ".pem" } n > 2 { exit } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' \
-  "$kj/roots.pem"
-cat "$kj/split/1.pem" "$kj/split/2.pem" >"$kj/fixture.pem"
-kj_alias() { printf 'keychain-ca-%s' "$(/usr/bin/openssl x509 -outform der -in "$1" | shasum -a 256 | cut -c1-16)"; }
-kj_a1=$(kj_alias "$kj/split/1.pem")
-kj_a2=$(kj_alias "$kj/split/2.pem")
-kj_extra=$kj/home/.local/share/corporate-ca/extra.pem
-cp "$kj/fixture.pem" "$kj_extra"
+kj_hook=$(yq -er '.hooks.postinstall' config/mise/config.work.toml) || fail "missing JDK postinstall hook"
+kj_java="[{\"name\":\"java\",\"install_path\":\"$kj/global\"}]"
+kca_run MISE_INSTALLED_TOOLS="$kj_java" sh -ec "$kj_hook" || fail "JDK postinstall: $(cat "$kca/out")"
+kj_has global first
 
-kj_hook=$(yq -r '.hooks.postinstall' config/mise/config.work.toml) || fail "keychain-ca jdk: the work overlay has no postinstall hook"
-[ "$kj_hook" != null ] || fail "keychain-ca jdk: the work overlay has no postinstall hook"
-kj_run() { # $1: the command text, $2: MISE_INSTALLED_TOOLS, then NAME=value pairs
-  kj_text=$1 kj_tools=$2; shift 2
-  : >"$kj/log"
-  # A COLIMA_HOME from this Mac's env would send ca:refresh's export there.
-  (cd "$kj/home" && env -u COLIMA_HOME HOME=$kj/home DOTFILES=$root KT_LOG=$kj/log MISE_INSTALLED_TOOLS="$kj_tools" "$@" \
-    /bin/sh -o errexit -c "$kj_text" >"$kj/out" 2>"$kj/err")
-}
-kj_log_is() { # $1: the run, $2: the log it must have written
-  [ "$(cat "$kj/log")" = "$2" ] || fail "keychain-ca jdk $1 called keytool as:
-$(cat "$kj/log")
-  expected:
-$2"
-}
-kj_java="[{\"name\":\"node\",\"install_path\":\"$kj/jdks/none\"},{\"name\":\"java\",\"install_path\":\"$kj/jdks/a\"}]"
+cp "$kca/second.pem" "$kca/current.pem"
+touch "$kj/global/reject"
+if kca_refresh; then fail "ca:refresh hid a failed JDK import"; fi
+grep -q 'import refused' "$kca/out" || fail "missing keytool failure: $(cat "$kca/out")"
+kca_files second
+grep -q 'colima restart' "$kca/out" || fail "rotation missed the VM restart"
+kj_has global first
+kj_has project second
+[ "$(wc -l <"$kj/project/visits")" -eq 1 ] || fail "ca:refresh repeated a linked JDK"
+rm "$kj/global/reject"
+kca_refresh || fail "ca:refresh retry: $(cat "$kca/out")"
+grep -q 'colima restart' "$kca/out" && fail "unchanged CAs requested another restart"
+kj_has global second
+kj_has project second
 
-kj_run "$kj_hook" "$kj_java" || fail "keychain-ca jdk: first import exited nonzero: $(cat "$kj/err")"
-kj_log_is "on a first install" "a list
-a import $kj_a1
-a import $kj_a2"
-kj_run "$kj_hook" "$kj_java" || fail "keychain-ca jdk: rerun exited nonzero: $(cat "$kj/err")"
-kj_log_is "on a rerun" "a list"
-for kj_tools in '[]' "[{\"name\":\"node\",\"install_path\":\"$kj/jdks/a\"}]"; do
-  kj_run "$kj_hook" "$kj_tools" || fail "keychain-ca jdk: $kj_tools exited nonzero: $(cat "$kj/err")"
-  kj_log_is "with no java entry" ""
-  [ "$(cat "$kj/out" "$kj/err" | wc -l | tr -d ' ')" -eq 1 ] \
-    || fail "keychain-ca jdk with no java entry printed more or less than one line: $(cat "$kj/out" "$kj/err")"
+: >"$kca/current.pem"
+kca_refresh || fail "last CA removal: $(cat "$kca/out")"
+kca_files current
+[ ! -e "$kca_override" ] && grep -q 'colima restart' "$kca/out" \
+  || fail "last CA removal left the Lima reference or missed the restart"
+for file in "$kj"/*/keychain-ca-*; do
+  [ ! -e "$file" ] || fail "last CA remains in $file"
 done
-# A CA that left the keychain leaves the JDK on the next run.
-echo keychain-ca-0123456789abcdef >>"$kj/jdks/a/aliases"
-kj_run "$kj_hook" "$kj_java" || fail "keychain-ca jdk: removal exited nonzero: $(cat "$kj/err")"
-kj_log_is "with a rotated-out CA" "a list
-a delete keychain-ca-0123456789abcdef"
-# A failing hook only warns, so ca:refresh is what must see the failure.
-kj_jdk "$kj/jdks/broken"
-kj_run "$kj_hook" "[{\"name\":\"java\",\"install_path\":\"$kj/jdks/broken\"}]" KT_FAIL=1 \
-  && fail "keychain-ca jdk: a failed keytool import exited 0"
-# Every CA gone from the keychain leaves an empty extra.pem, and none of
-# them may stay trusted.
-: >"$kj_extra"
-kj_run "$kj_hook" "$kj_java" || fail "keychain-ca jdk: empty extra.pem exited nonzero: $(cat "$kj/err")"
-kj_log_is "with an empty extra.pem" "a list
-a delete $kj_a1
-a delete $kj_a2"
-rm "$kj_extra"
-kj_run "$kj_hook" "$kj_java" || fail "keychain-ca jdk: missing extra.pem exited nonzero: $(cat "$kj/err")"
-kj_log_is "with no extra.pem" ""
-[ "$(cat "$kj/out" "$kj/err" | wc -l | tr -d ' ')" -eq 1 ] \
-  || fail "keychain-ca jdk with no extra.pem printed more or less than one line: $(cat "$kj/out" "$kj/err")"
-
-# ca:refresh exports for real, then imports into each JDK mise installed
-# once, though mise links each version under several names.
-kj_refresh=$(yq -r '.tasks."ca:refresh".run' config/mise/config.work.toml) || fail "keychain-ca jdk: no ca:refresh"
-[ "$kj_refresh" != null ] || fail "keychain-ca jdk: the work overlay has no ca:refresh"
-kj_run "$kj_refresh" '' MISE_DATA_DIR="$kj/data" \
-  || fail "ca:refresh with no mise JDK exited nonzero: $(cat "$kj/err")"
-kj_log_is "from ca:refresh with no mise JDK" ""
-kj_jdk "$kj/data/installs/java/b"
-ln -s ./b "$kj/data/installs/java/latest"
-kj_run "$kj_refresh" '' MISE_DATA_DIR="$kj/data" || fail "ca:refresh exited nonzero: $(cat "$kj/err")"
-[ "$(grep -c '^b list$' "$kj/log")" -eq 1 ] || fail "ca:refresh did not list b's cacerts exactly once: $(cat "$kj/log")"
-[ "$(grep -c '^b import keychain-ca-[0-9a-f]\{16\}$' "$kj/log")" -eq "$kca_extra" ] \
-  || fail "ca:refresh did not import the $kca_extra CAs export found: $(cat "$kj/log")"
-[ "$(wc -l <"$kj/log" | tr -d ' ')" -eq $((kca_extra + 1)) ] || fail "ca:refresh called keytool for more than b: $(cat "$kj/log")"
-ok "keychain-ca jdk"
+ok "certificate rotation, JDK refresh and removal"
 
 # setup-git and install.sh, run for real in a temp HOME. The forge CLIs,
 # ssh-keygen and ssh-add are stubs that log their arguments, so nothing

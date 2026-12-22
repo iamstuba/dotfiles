@@ -34,10 +34,6 @@ split_pem() { # $1: PEM file, $2: directory to write 1.pem, 2.pem, ... into
   ' "$1"
 }
 
-sum256() { # $1: a file, which counts as empty when missing
-  if [ -f "$1" ]; then shasum -a 256 <"$1"; else shasum -a 256 </dev/null; fi
-}
-
 trusted_hashes() { # SHA-1 of each certificate with an admin trust setting
   if ! security trust-settings-export -d "$work/trust.plist" >"$work/trust.out" 2>&1; then
     # A Mac whose admin never set a trust setting has no CA to export.
@@ -67,6 +63,15 @@ trusted_as_root() { # $1: SHA-1
 }
 
 export_cas() {
+  override=
+  if [ -n "${COLIMA_HOME:-}" ] && [ -d "$COLIMA_HOME" ]; then
+    override=$COLIMA_HOME/_lima/_config/override.yaml
+    {
+      echo "# Written by keychain-ca export, which rewrites it whole."
+      printf 'caCerts: { files: ["%s"] }\n' "$extra"
+    } >"$work/override.yaml"
+  fi
+
   # One file per System keychain certificate, named by the SHA-1 the trust
   # settings use.
   security find-certificate -a -Z -p /Library/Keychains/System.keychain >"$work/system.txt"
@@ -94,8 +99,19 @@ export_cas() {
   security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain >"$work/roots.pem"
   [ -s "$work/roots.pem" ] || die "found no system roots"
 
+  lima_changed=false
+  if [ -L "$override" ] || [ -e "$override" ]; then
+    if [ -L "$override" ] || [ ! -f "$override" ] || ! cmp -s "$work/override.yaml" "$override"; then
+      die "inspect $override and move local settings or the link aside before retrying"
+    fi
+    if [ ! -s "$work/extra.pem" ] || ! cmp -s "$extra" "$work/extra.pem"; then
+      lima_changed=true
+    fi
+  elif [ -n "$override" ] && [ -s "$work/extra.pem" ]; then
+    lima_changed=true
+  fi
+
   mkdir -p "$dir"
-  before=$(sum256 "$extra")
   # Moved into place whole, so AWS never reads half a bundle.
   cat "$work/roots.pem" "$work/extra.pem" >"$dir/.bundle.pem.new"
   cp "$work/extra.pem" "$dir/.extra.pem.new"
@@ -105,24 +121,16 @@ export_cas() {
   count=$(grep -c -- '-----BEGIN CERTIFICATE-----' "$extra" || true)
   echo "keychain-ca: exported $count CAs to $dir"
 
-  # Colima ignores a COLIMA_HOME that does not exist, so this skips it too.
-  if [ -n "${COLIMA_HOME:-}" ] && [ -d "$COLIMA_HOME" ]; then
-    override=$COLIMA_HOME/_lima/_config/override.yaml
-    if [ -s "$extra" ]; then
-      # Written after extra.pem, because Lima refuses to start on a missing
-      # CA file.
-      mkdir -p "${override%/*}"
-      {
-        echo "# Written by keychain-ca export, which rewrites it whole."
-        printf 'caCerts: { files: ["%s"] }\n' "$extra"
-      } >"$override.new"
-      mv "$override.new" "$override"
-    else
+  if "$lima_changed"; then
+    if [ ! -s "$extra" ]; then
       rm -f "$override"
+    elif [ ! -f "$override" ]; then
+      # Lima refuses to start if the referenced `extra.pem` does not exist.
+      mkdir -p "${override%/*}"
+      mv "$work/override.yaml" "$override"
     fi
-    # A running VM read the old CAs at its start.
-    if [ "$(sum256 "$extra")" != "$before" ] && [ -e "$COLIMA_HOME/default" ]; then
-      echo "keychain-ca: the CAs changed; run colima restart"
+    if [ -d "$COLIMA_HOME/default" ]; then
+      echo "keychain-ca: Lima's CA settings changed; run colima restart"
     fi
   fi
 }
@@ -131,7 +139,8 @@ keytool_in() { # $1: java home, then keytool's arguments
   kt_home=$1; shift
   if ! "$kt_home/bin/keytool" "$@" -cacerts -storepass changeit </dev/null >"$work/keytool.out" 2>&1; then
     cat "$work/keytool.out" >&2
-    die "keytool $1 failed in $kt_home"
+    printf 'keychain-ca: keytool %s failed in %s\n' "$1" "$kt_home" >&2
+    return 1
   fi
 }
 
@@ -175,22 +184,25 @@ import_jdks() {
     printf 'keychain-ca-%s %s\n' "$fp" "$c" >>"$work/want"
   done
 
+  failed=0
   while read -r h; do
-    keytool_in "$h" -list
+    keytool_in "$h" -list || { failed=1; continue; }
     grep -Eo '^keychain-ca-[0-9a-f]{16},' "$work/keytool.out" | tr -d , >"$work/have" || true
     added=0 removed=0
     while read -r alias c; do
       grep -qxF "$alias" "$work/have" && continue
-      keytool_in "$h" -importcert -noprompt -alias "$alias" -file "$c"
+      # Keep the old roots on a failed import, but still try the next JDK.
+      keytool_in "$h" -importcert -noprompt -alias "$alias" -file "$c" || { failed=1; continue 2; }
       added=$((added + 1))
     done <"$work/want"
     while read -r alias; do
       awk -v a="$alias" '$1 == a { f = 1 } END { exit !f }' "$work/want" && continue
-      keytool_in "$h" -delete -alias "$alias"
+      keytool_in "$h" -delete -alias "$alias" || { failed=1; continue 2; }
       removed=$((removed + 1))
     done <"$work/have"
     echo "keychain-ca: $h: $added CAs added, $removed removed"
   done <"$work/homes"
+  return "$failed"
 }
 
 case "${1:-}" in
