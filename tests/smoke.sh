@@ -15,9 +15,10 @@ mise_ceiling=$(dirname "$root")
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 ok() { printf 'ok   %s\n' "$*"; }
 
-for f in install.sh tests/smoke.sh bin/* home/.local/bin/*; do
+for f in install.sh tests/smoke.sh tests/agent-settings.py bin/* home/.local/bin/*; do
   [ -f "$f" ] || continue
-  case "$(head -n 1 "$f")" in
+  case "$f:$(head -n 1 "$f")" in
+    *.py:*|*python3*) /usr/bin/python3 -IB -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$f" || fail "syntax $f" ;;
     *bash*) bash -n "$f" || fail "syntax $f" ;;
     *) sh -n "$f" || fail "syntax $f" ;;
   esac
@@ -1685,361 +1686,6 @@ sys.exit(1 if errs else 0)
 AGENTS
 ok "shared instruction file"
 
-# Claude Code's settings are no longer tracked: each Mac keeps its own, and
-# setup-claude merges the shared deny list and settings in. The fragment's
-# list is asserted whole rather than counted, since a count of thirteen passes
-# a file where `~/.ssh/**` became `~/.ssh.bak/**`. Nothing but allow and deny
-# may sit under permissions, because the task merges only the lists there and
-# would drop the rest silently. The empty allow is what lets Cursor CLI read
-# the file's permissions, because its schema wants both lists.
-probe_yaml "claude shared settings" home/.claude/settings.shared.json '{
-  "statusLine.type": "command",
-  "statusLine.command": "~/.claude/statusline.sh",
-  "syncClaudeAiSkills": false,
-  "autoMemoryEnabled": false,
-  "permissions.allow": [],
-  "permissions.deny": [
-    "Read(.env)",
-    "Read(.env.*)",
-    "Read(secrets/**)",
-    "Read(~/.ssh/**)",
-    "Edit(~/.ssh/**)",
-    "Read(~/.aws/**)",
-    "Edit(~/.aws/**)",
-    "Read(~/.config/gh/hosts.yml)",
-    "Edit(~/.config/gh/hosts.yml)",
-    "Read(~/.claude.json)",
-    "Edit(~/.claude.json)",
-    "Read(~/.pi/agent/auth.json)",
-    "Edit(~/.pi/agent/auth.json)"
-  ]
-}'
-[ "$(jq -c '.permissions | keys' home/.claude/settings.shared.json)" = '["allow","deny"]' ] \
-  || fail "home/.claude/settings.shared.json holds other than allow and deny under permissions, which is all setup-claude merges there"
-
-# The work Mac's lists, asserted whole for the reason the shared list is.
-# setup-claude:work merges only these two lists, so anything else in the file
-# would be dropped silently.
-probe_yaml "claude work settings" home/.claude/settings.work.json '{
-  "permissions.deny": [
-    "Bash(kubectl *secret*)",
-    "Bash(kubectl *--raw*)",
-    "Read(~/.kube/config)",
-    "Edit(~/.kube/config)",
-    "Bash(vault *kv get*)",
-    "Bash(vault *read *)",
-    "Bash(vault *print*)",
-    "Bash(vault *token*)",
-    "Bash(vault *login*)",
-    "Bash(vault *unwrap*)",
-    "Bash(*VAULT_TOKEN*)",
-    "Read(.vault-token)",
-    "Read(~/.vault-token)",
-    "Edit(~/.vault-token)",
-    "Read(~/.vault)",
-    "Bash(aws *get-login-password*)",
-    "Bash(aws *get-authorization-token*)",
-    "Bash(aws *export-credentials*)",
-    "Bash(aws *get-session-token*)",
-    "Bash(aws *get-secret-value*)",
-    "Bash(aws *--with-decryption*)",
-    "Bash(aws *assume-role*)",
-    "Bash(aws *get-role-credentials*)",
-    "Bash(docker-credential-*)",
-    "Read(~/.docker/config.json)",
-    "Edit(~/.docker/config.json)",
-    "Read(~/.ecr/**)",
-    "Read(~/.config/helm/registry/**)",
-    "Bash(helm get *)",
-    "Bash(helm * get *)",
-    "Bash(helm *status *-o*)",
-    "Bash(helm *--dry-run=server*)",
-    "Bash(helm *--dry-run server*)",
-    "Bash(helm *--validate*)",
-    "Bash(helm *registry login*)",
-    "Read(~/.config/helm/repositories.yaml)",
-    "Read(~/.config/gcloud/**)",
-    "Edit(~/.config/gcloud/**)",
-    "Bash(gcloud *print-access-token*)",
-    "Bash(gcloud *print-identity-token*)",
-    "Bash(gcloud *config-helper*)",
-    "Bash(gcloud *secrets*)",
-    "Bash(*kubeauth*)",
-    "Read(~/.testkube/**)",
-    "Edit(~/.testkube/**)",
-    "Bash(glab auth *token*)",
-    "Bash(glab auth status *-t*)",
-    "Bash(glab config *token*)",
-    "Read(~/.config/glab-cli/config.yml)",
-    "Edit(~/.config/glab-cli/config.yml)",
-    "Read(~/.*/cache/auth/**)",
-    "Read(~/.*/cache/aws-auth/**)",
-    "Read(~/.*/cache/aks-auth/**)",
-    "Read(~/.m2/settings.xml*)",
-    "Read(~/.npmrc*)",
-    "Read(~/.netrc*)",
-    "Read(~/.config/pip/pip.conf*)",
-    "Read(~/.config/uv/uv.toml*)",
-    "Read(~/.nuget/NuGet/NuGet.Config*)",
-
-    "ReportFindings",
-    "mcp__claude_ai_Notion__notion-calendar-*",
-    "mcp__claude_ai_Notion__notion-create-meeting-note",
-    "mcp__claude_ai_Notion__notion-link-meeting-note-to-calendar-event",
-    "mcp__claude_ai_Notion__notion-query-meeting-notes",
-    "mcp__claude_ai_Notion__notion-convert-to-meetings-database",
-    "mcp__claude_ai_Notion__notion-search-agents",
-    "mcp__claude_ai_Notion__notion-spawn-session",
-    "mcp__claude_ai_Notion__notion-send-message-to-session",
-    "mcp__claude_ai_Notion__notion-get-session-status",
-    "mcp__claude_ai_Notion__notion-wait-session",
-    "mcp__claude_ai_Notion__notion-stop-session",
-    "mcp__claude_ai_Notion__notion-query-sessions",
-    "mcp__claude_ai_Notion__notion-search-sessions",
-    "mcp__claude_ai_Notion__notion-list-session-events",
-    "mcp__claude_ai_Notion__notion-read-session-event",
-    "mcp__claude_ai_Notion__notion-get-enabled-skills",
-    "mcp__claude_ai_Notion__notion-download-skill",
-    "mcp__claude_ai_Notion__notion-upload-skill",
-    "mcp__claude_ai_Notion__notion-convert-page-to-skill",
-    "mcp__claude_ai_Notion__notion-update-skill-settings",
-    "mcp__claude_ai_Notion__notion-get-tool-access",
-    "mcp__claude_ai_Notion__notion-get-sidebar-tabs",
-    "mcp__claude_ai_Notion__notion-update-sidebar-tabs",
-    "mcp__claude_ai_Notion__notion-update-page-favorites",
-    "mcp__claude_ai_Notion__notion-list-pages",
-    "mcp__claude_ai_Notion__notion-get-setup-guide",
-    "mcp__claude_ai_Notion__notion-complete-mcp-setup",
-    "mcp__claude_ai_Grafana_Cloud__query_azure_log_analytics",
-    "mcp__claude_ai_Grafana_Cloud__query_azure_monitor_metrics",
-    "mcp__claude_ai_Grafana_Cloud__query_azure_resource_graph",
-    "mcp__claude_ai_Grafana_Cloud__get_xray_trace",
-    "mcp__claude_ai_Grafana_Cloud__search_xray_traces",
-    "mcp__claude_ai_Grafana_Cloud__query_quickwit",
-    "mcp__claude_ai_Grafana_Cloud__get_notebook_by_uid",
-    "mcp__claude_ai_Grafana_Cloud__list_notebooks",
-    "mcp__claude_ai_Grafana_Cloud__search_notebooks",
-    "mcp__claude_ai_Grafana_Cloud__render_notebook_pdf",
-    "mcp__claude_ai_Grafana_Cloud__get_snapshot",
-    "mcp__claude_ai_Grafana_Cloud__list_snapshots",
-    "mcp__claude_ai_Grafana_Cloud__send_feedback",
-    "mcp__claude_ai_Grafana_Cloud__search_plugin_information",
-    "mcp__claude_ai_Grafana_Cloud__user_info",
-    "mcp__claude_ai_Grafana_Cloud__list_investigations",
-    "mcp__claude_ai_Grafana_Cloud__get_investigation",
-    "mcp__claude_ai_Grafana_Cloud__get_investigation_report",
-    "mcp__claude_ai_Grafana_Cloud__list_investigation_evidence",
-    "mcp__claude_ai_Grafana_Cloud__get_investigation_thread",
-    "mcp__claude_ai_Grafana_Cloud__list_investigation_profiles",
-    "mcp__claude_ai_Grafana_Cloud__wait_for_investigation",
-    "mcp__claude_ai_Grafana_Cloud__get_assistant_conversation",
-    "mcp__claude_ai_Grafana_Cloud__agento11y_manage_agents",
-    "mcp__claude_ai_Grafana_Cloud__agento11y_manage_conversations",
-    "mcp__claude_ai_Grafana_Cloud__agento11y_manage_generations",
-    "mcp__claude_ai_Grafana_Cloud__list_sql_databases",
-    "mcp__claude_ai_Grafana_Cloud__list_sql_tables",
-    "mcp__claude_ai_Grafana_Cloud__describe_sql_table",
-    "mcp__claude_ai_Grafana_Cloud__list_graphite_metrics",
-    "mcp__claude_ai_Grafana_Cloud__list_graphite_tags",
-    "mcp__claude_ai_Grafana_Cloud__query_graphite",
-    "mcp__claude_ai_Grafana_Cloud__query_graphite_density",
-    "mcp__claude_ai_Grafana_Cloud__get_resource_description",
-    "mcp__claude_ai_Grafana_Cloud__get_resource_permissions",
-    "mcp__claude_ai_Grafana_Cloud__get_role_assignments",
-    "mcp__claude_ai_Grafana_Cloud__get_role_details",
-    "mcp__claude_ai_Grafana_Cloud__list_all_roles",
-    "mcp__claude_ai_Grafana_Cloud__list_team_roles",
-    "mcp__claude_ai_Grafana_Cloud__list_teams",
-    "mcp__claude_ai_Grafana_Cloud__list_user_roles",
-    "mcp__claude_ai_Grafana_Cloud__list_users_by_org",
-    "mcp__claude_ai_Linear__ListReviewCriteria",
-    "mcp__claude_ai_Linear__SaveReviewCriterion",
-    "mcp__claude_ai_Linear__DeleteReviewCriterion",
-    "mcp__claude_ai_Linear__ListCustomers",
-    "mcp__claude_ai_Linear__DeleteCustomer",
-    "mcp__claude_ai_Linear__ShareDocument",
-    "mcp__claude_ai_Linear__ListReleases",
-    "mcp__claude_ai_Linear__ListReleasePipelines",
-    "mcp__claude_ai_Linear__ListReleaseNotes",
-    "mcp__claude_ai_Linear__ListUserSkills",
-    "mcp__claude_ai_Linear__CreateUserSkill",
-    "mcp__claude_ai_Linear__UpdateUserSkill",
-    "mcp__claude_ai_Linear__DeleteUserSkill",
-    "mcp__claude_ai_Linear__ListEligibleTeamsForSkillSharing",
-    "mcp__claude_ai_Linear__ListWorkspaceResources",
-    "mcp__claude_ai_Linear__CreateWorkspaceResource",
-    "mcp__claude_ai_Linear__UpdateWorkspaceResource",
-    "mcp__claude_ai_Linear__DeleteWorkspaceResource",
-    "mcp__claude_ai_Linear__ListTeamResources",
-    "mcp__claude_ai_Linear__CreateTeamResource",
-    "mcp__claude_ai_Linear__UpdateTeamResource",
-    "mcp__claude_ai_Linear__DeleteTeamResource",
-    "mcp__claude_ai_Linear__PinDocument",
-    "mcp__claude_ai_Linear__ListCustomerRequests",
-    "mcp__claude_ai_Linear__CreateCustomer",
-    "mcp__claude_ai_Linear__UpdateCustomer",
-    "mcp__claude_ai_Linear__CreateCustomerRequest",
-    "mcp__claude_ai_Linear__UpdateCustomerRequest",
-    "mcp__claude_ai_Linear__DeleteCustomerRequest",
-    "mcp__claude_ai_Linear__AggregateCustomerRequests",
-    "mcp__claude_ai_Linear__SuggestCustomerProperties",
-    "mcp__claude_ai_Linear__SuggestCustomerRequestProperties",
-    "mcp__claude_ai_Linear__CreateAttachmentFromUpload",
-    "mcp__claude_ai_Linear__DeleteAttachment",
-    "mcp__claude_ai_Linear__RerunPullRequestReview",
-    "mcp__claude_ai_Linear__UpdatePullRequestReviewFinding",
-    "mcp__claude_ai_Linear__GetRiskAssessment",
-    "mcp__claude_ai_Linear__UpdateRiskAssessment",
-    "mcp__claude_ai_Linear__CreateRelease",
-    "mcp__claude_ai_Linear__UpdateRelease",
-    "mcp__claude_ai_Linear__CreateReleaseNote",
-    "mcp__claude_ai_Linear__UpdateReleaseNote",
-    "mcp__claude_ai_Linear__GenerateReleaseNoteContent",
-    "mcp__claude_ai_Linear__SuggestReleaseProperties",
-    "mcp__claude_ai_Linear__CreateAutomation",
-    "mcp__claude_ai_Linear__EditAutomation",
-    "mcp__claude_ai_Linear__UpdateAutomation",
-    "mcp__claude_ai_Linear__DeleteAutomation",
-    "mcp__claude_ai_Linear__ListAutomations",
-    "mcp__claude_ai_Linear__RunAutomation",
-    "mcp__claude_ai_Linear__ListAutomationRepositories",
-    "mcp__claude_ai_Linear__AddTeamMember",
-    "mcp__claude_ai_Linear__BulkAddTeamMember",
-    "mcp__claude_ai_Linear__RemoveTeamMember",
-    "mcp__claude_ai_Linear__UpdateTeamMemberRole",
-    "mcp__claude_ai_Linear__CreateTeam",
-    "mcp__claude_ai_Linear__UpdateTeam",
-    "mcp__claude_ai_Linear__CreateProjectSlackChannel",
-    "mcp__claude_ai_Slack__slack_read_list",
-    "mcp__claude_ai_Slack__slack_read_list_comments",
-    "mcp__claude_ai_Slack__slack_create_list",
-    "mcp__claude_ai_Slack__slack_update_list",
-    "mcp__claude_ai_Slack__slack_add_list_record",
-    "mcp__claude_ai_Slack__slack_update_list_record",
-    "mcp__claude_ai_Slack__slack_add_list_comment",
-    "mcp__claude_ai_Slack__slack_update_list_comment",
-    "mcp__claude_ai_Slack__slack_get_file_upload_url",
-    "mcp__claude_ai_Slack__slack_complete_file_upload",
-    "mcp__claude_ai_Slack__slack_create_conversation",
-    "mcp__claude_ai_Slack__slack_add_reaction",
-    "mcp__claude_ai_Slack__slack_search_emojis",
-    "mcp__claude_ai_Notion__notion-get-context"
-  ],
-  "permissions.ask": [
-    "Bash(kubectl *apply *)",
-    "Bash(kubectl *create *)",
-    "Bash(kubectl *delete *)",
-    "Bash(kubectl *edit *)",
-    "Bash(kubectl *patch *)",
-    "Bash(kubectl *replace *)",
-    "Bash(kubectl *scale *)",
-    "Bash(kubectl *rollout restart *)",
-    "Bash(kubectl *rollout undo *)",
-    "Bash(kubectl *rollout pause *)",
-    "Bash(kubectl *rollout resume *)",
-    "Bash(kubectl *exec *)",
-    "Bash(kubectl *port-forward *)",
-    "Bash(kubectl *drain *)",
-    "Bash(kubectl *cp *)",
-    "Bash(kubectl *debug *)",
-    "Bash(vault *)",
-    "Bash(aws * create-*)",
-    "Bash(aws * delete-*)",
-    "Bash(aws * put-*)",
-    "Bash(aws * update-*)",
-    "Bash(aws * modify-*)",
-    "Bash(aws * terminate-*)",
-    "Bash(aws * invoke*)",
-    "Bash(aws * send-command*)",
-    "Bash(aws * execute-command*)",
-    "Bash(aws * start-session*)",
-    "Bash(aws *s3 rm *)",
-    "Bash(aws *s3 mv *)",
-    "Bash(aws *s3 sync *)",
-    "Bash(docker *push *)",
-    "Bash(docker *push)",
-    "Bash(helm *install *)",
-    "Bash(helm *upgrade *)",
-    "Bash(helm *uninstall *)",
-    "Bash(helm *delete *)",
-    "Bash(helm del *)",
-    "Bash(helm * del *)",
-    "Bash(helm un *)",
-    "Bash(helm * un *)",
-    "Bash(helm *rollback *)",
-    "Bash(helm *test *)",
-    "Bash(helm *push *)",
-    "Bash(helm *plugin add*)",
-    "Bash(helm *plugin update*)",
-    "Bash(helm *plugin up *)",
-    "Bash(helm *repo add *)",
-    "Bash(gcloud *)",
-    "Bash(*testkube *run *)",
-    "Bash(*testkube *run)",
-    "Bash(*testkube *create *)",
-    "Bash(*testkube *create)",
-    "Bash(*testkube *update *)",
-    "Bash(*testkube *update)",
-    "Bash(*testkube *delete *)",
-    "Bash(*testkube *delete)",
-    "Bash(*testkube *abort *)",
-    "Bash(*testkube *abort)",
-    "Bash(*testkube *cancel *)",
-    "Bash(*testkube *cancel)",
-    "Bash(*testkube *set *)",
-    "Bash(*testkube *set)",
-    "Bash(*testkube *enable *)",
-    "Bash(*testkube *enable)",
-    "Bash(*testkube *disable *)",
-    "Bash(*testkube *disable)",
-    "Bash(*testkube *purge *)",
-    "Bash(*testkube *purge)",
-    "Bash(*testkube *migrate *)",
-    "Bash(*testkube *migrate)",
-    "Bash(*testkube *agent *)",
-    "Bash(*testkube *agent)",
-    "Bash(*testkube *cloud *)",
-    "Bash(*testkube *cloud)",
-    "Bash(*testkube *pro *)",
-    "Bash(*testkube *pro)",
-    "Bash(*testkube *login *)",
-    "Bash(*testkube *login)",
-    "Bash(*testkube *init *)",
-    "Bash(*testkube *init)",
-    "Bash(*testkube *install *)",
-    "Bash(*testkube *install)",
-    "Bash(*testkube *upgrade *)",
-    "Bash(*testkube *upgrade)",
-    "Bash(*testkube *devbox *)",
-    "Bash(*testkube *devbox)",
-    "Bash(*testkube *create-ticket *)",
-    "Bash(*testkube *create-ticket)",
-    "Bash(*testkube *debug *)",
-    "Bash(*testkube *debug)",
-    "Bash(*testkube *mcp *)",
-    "Bash(*testkube *mcp)",
-    "Bash(git *push *--force*)",
-    "Bash(git *push -f*)",
-    "Bash(git *push * -f*)",
-    "Bash(git *push * +*)",
-    "Bash(git *push *--delete*)",
-    "Bash(git *push -d*)",
-    "Bash(git *push * -d*)",
-    "Bash(git *push * :**)",
-    "Bash(git *push *--mirror*)",
-    "Bash(git *push *--prune*)",
-    "Bash(glab mr merge *)"
-  ]
-}'
-[ "$(yq -p json -o json -I0 'del(.permissions.deny, .permissions.ask) | [.. | select(tag != "!!map")] | length' home/.claude/settings.work.json)" = 0 ] \
-  || fail "home/.claude/settings.work.json holds more than permissions.deny and permissions.ask, which setup-claude:work never merges"
-# An entry in both fragments says one file is out of date, and the work Mac
-# would carry it once anyway.
-cc_both=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.shared.json \
-  | jq -c --slurpfile work home/.claude/settings.work.json \
-      '[.[] | select(IN($work[0].permissions | (.deny // [])[], (.ask // [])[]))]') \
-  || fail "claude work settings: the overlap check could not read both fragments"
-[ "$cc_both" = "[]" ] || fail "claude work settings: in both fragments: $cc_both"
 # Claude Code reads a rule ending in :* as a literal prefix, so any other * in
 # it stops being a wildcard and the rule never matches. A :* anywhere else
 # draws a warning but matches as a literal : and a wildcard, so the :branch
@@ -2049,325 +1695,11 @@ cc_prefix=$(jq -c -s '[.[].permissions | (.deny // [])[], (.ask // [])[] | selec
   || fail "claude work settings: the prefix-syntax check could not read both fragments"
 [ "$cc_prefix" = "[]" ] || fail "claude work settings: rules ending in :* match as a literal prefix: $cc_prefix"
 
-# setup-claude, run the way mise runs it, in a temp HOME against a claude stub
-# that logs. CLAUDE_HAS names what the stub reports as present already.
-cc=$tmp_home/setup-claude
-mkdir -p "$cc/stubs"
-cat >"$cc/stubs/claude" <<'EOF'
-#!/bin/sh
-case "$*" in
-  "plugin marketplace list --json")
-    case "$CLAUDE_HAS" in *market*) echo '[{"name": "claude-plugins-official"}]' ;; *) echo '[]' ;; esac ;;
-  "plugin list --json")
-    case "$CLAUDE_HAS" in *plugin*) echo '[{"id": "mattpocock-skills@claude-plugins-official"}]' ;; *) echo '[]' ;; esac ;;
-  *) echo "claude $*" >>"$CC_LOG" ;;
-esac
-EOF
-chmod +x "$cc/stubs/claude"
-cc_run=$(yq -p toml -o json mise.toml | yq -r '.tasks."setup-claude".run' | sed "s|{{ config_root }}|$root|g") \
-  || fail "setup-claude has no run text"
 # A shim would consult the caller's mise trust before it could run `jq`.
 cc_shims=${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims
 cc_jq=$(PATH=$(printf '%s\n' "$PATH" | tr : '\n' | grep -Fvx "$cc_shims" | paste -sd : -); command -v jq) \
   || fail "setup-claude: no jq on PATH outside $cc_shims"
 cc_jq_dir=$(dirname "$cc_jq")
-setup_claude() { # $1: what the stub already has
-  : >"$cc/log"
-  HOME=$cc/home PATH=$cc/stubs:$cc_jq_dir:/usr/bin:/bin CC_LOG=$cc/log CLAUDE_HAS=$1 \
-    /bin/sh -c "$cc_run" 2>"$cc/err" || fail "setup-claude exited nonzero: $(cat "$cc/err")"
-}
-cc_deny=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.shared.json)
-cc_rest=$(jq -c 'del(.permissions)' home/.claude/settings.shared.json)
-
-# A fresh Mac gets the shared list and settings and nothing else. The
-# comparison is of the whole file, so a merge that wrote an empty ask array
-# fails here.
-rm -rf "$cc/home"
-setup_claude ""
-[ "$(jq -c . "$cc/home/.claude/settings.json")" = "$(jq -c -n --argjson deny "$cc_deny" --argjson rest "$cc_rest" '{permissions: {allow: [], deny: $deny}} + $rest')" ] \
-  || fail "setup-claude on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
-[ "$(cat "$cc/log")" = "claude plugin marketplace add anthropics/claude-plugins-official
-claude plugin install mattpocock-skills@claude-plugins-official --scope user" ] \
-  || fail "setup-claude on a fresh Mac ran: $(cat "$cc/log")"
-
-# A Mac's own keys, its own deny entry and its order survive, and a shared
-# entry it already has is not added twice. Every shared key replaces the
-# Mac's whole, such as the status line with its padding, because the repo
-# owns those settings.
-printf '%s\n' '{"theme": "light", "model": "sonnet", "syncClaudeAiSkills": true, "autoMemoryEnabled": true, "statusLine": {"type": "command", "command": "mine", "padding": 2}, "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Read(.env)"]}}' \
-  >"$cc/home/.claude/settings.json"
-setup_claude "market plugin"
-cc_got=$(yq -p json -o json -I0 '[.theme, .permissions.defaultMode, .permissions.deny[0], .permissions.deny[1], (.permissions.deny | length)]' "$cc/home/.claude/settings.json")
-[ "$cc_got" = "[\"light\",\"auto\",\"Read(mine)\",\"Read(.env)\",14]" ] \
-  || fail "setup-claude lost or reordered a Mac's own settings: $cc_got"
-cc_kept=$(jq -c --argjson rest "$cc_rest" '. as $s | [$rest | to_entries[] | select(.value != $s[.key]) | .key]' "$cc/home/.claude/settings.json")
-[ "$cc_kept" = "[]" ] || fail "setup-claude left a Mac's own value for: $cc_kept"
-[ -s "$cc/log" ] && fail "setup-claude reinstalled what was present: $(cat "$cc/log")"
-
-# A second run changes nothing, so the file is not rewritten under Claude Code.
-cc_before=$(stat -f "%i %m" "$cc/home/.claude/settings.json")
-sleep 1
-setup_claude "market plugin"
-[ "$(stat -f "%i %m" "$cc/home/.claude/settings.json")" = "$cc_before" ] || fail "setup-claude rewrote an unchanged file"
-ok "setup-claude"
-
-# Keep the real `claude` out of `PATH` even when it lives beside `jq`.
-ccw_run=$(yq -p toml -o json mise.toml | yq -r '.tasks."setup-claude:work".run // ""' | sed "s|{{ config_root }}|$root|g") \
-  || fail "setup-claude:work's run text could not be read from mise.toml"
-[ -n "$ccw_run" ] || fail "setup-claude:work has no run text in mise.toml"
-mkdir -p "$cc/jq-only"
-ln -sf "$cc_jq" "$cc/jq-only/jq"
-setup_claude_work() {
-  HOME=$cc/home PATH=$cc/jq-only:/usr/bin:/bin \
-    /bin/sh -c "$ccw_run" 2>"$cc/err" || fail "setup-claude:work exited nonzero: $(cat "$cc/err")"
-}
-ccw_deny=$(yq -p json -o json -I0 '.permissions.deny' home/.claude/settings.work.json)
-ccw_ask=$(yq -p json -o json -I0 '.permissions.ask' home/.claude/settings.work.json)
-
-rm -rf "$cc/home"
-setup_claude_work
-[ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "{\"permissions\":{\"deny\":$ccw_deny,\"ask\":$ccw_ask}}" ] \
-  || fail "setup-claude:work on a fresh Mac wrote: $(cat "$cc/home/.claude/settings.json")"
-[ ! -s "$cc/err" ] || fail "setup-claude:work warned without Claude Code: $(cat "$cc/err")"
-
-# After setup-claude, as bootstrap runs them: the work entries follow the shared ones.
-rm -rf "$cc/home"
-setup_claude "market plugin"
-setup_claude_work
-ccw_want=$(printf '%s\n%s\n' "$cc_deny" "$ccw_deny" | jq -c -s --argjson rest "$cc_rest" '{permissions: {allow: [], deny: add, ask: '"$ccw_ask"'}} + $rest')
-[ "$(yq -p json -o json -I0 '.' "$cc/home/.claude/settings.json")" = "$ccw_want" ] \
-  || fail "setup-claude:work after setup-claude wrote: $(cat "$cc/home/.claude/settings.json")"
-
-# A Mac's own keys and entries keep their place, and a work entry it already
-# has is neither moved nor added twice.
-printf '%s\n' '{"model": "opus", "permissions": {"defaultMode": "auto", "deny": ["Read(mine)", "Bash(glab auth *token*)"], "ask": ["Bash(mine *)"]}}' \
-  >"$cc/home/.claude/settings.json"
-chmod 600 "$cc/home/.claude/settings.json"
-ccw_inode=$(stat -f %i "$cc/home/.claude/settings.json")
-setup_claude_work
-ccw_got=$(yq -p json -o json -I0 '[.model, .permissions.defaultMode, .permissions.deny[0:2], .permissions.ask[0]]' "$cc/home/.claude/settings.json")
-[ "$ccw_got" = '["opus","auto",["Read(mine)","Bash(glab auth *token*)"],"Bash(mine *)"]' ] \
-  || fail "setup-claude:work lost or reordered a Mac's own settings: $ccw_got"
-ccw_lists=$(jq -c --argjson deny "$ccw_deny" --argjson ask "$ccw_ask" '[
-    (.permissions.deny | length == (unique | length)), (.permissions.ask | length == (unique | length)),
-    ($deny - .permissions.deny == []), ($ask - .permissions.ask == []),
-    (.permissions.deny | length), (.permissions.ask | length)
-  ]' "$cc/home/.claude/settings.json")
-# The Mac's one own entry plus 201 work denies, and its one own entry plus
-# 103 work asks.
-[ "$ccw_lists" = "[true,true,true,true,202,104]" ] \
-  || fail "setup-claude:work left duplicates or missing entries (unique deny, unique ask, all deny, all ask, counts): $ccw_lists"
-# A run that changes the file keeps its mode and inode. mktemp makes 600
-# files, so the mode alone would pass a merge that moved its temp file over.
-[ "$(stat -f %Lp "$cc/home/.claude/settings.json")" = 600 ] \
-  || fail "setup-claude:work changed the file's mode to $(stat -f %Lp "$cc/home/.claude/settings.json")"
-[ "$(stat -f %i "$cc/home/.claude/settings.json")" = "$ccw_inode" ] \
-  || fail "setup-claude:work replaced the file instead of writing it in place"
-
-ccw_before=$(stat -f "%i %m" "$cc/home/.claude/settings.json")
-sleep 1
-setup_claude_work
-[ "$(stat -f "%i %m" "$cc/home/.claude/settings.json")" = "$ccw_before" ] || fail "setup-claude:work rewrote an unchanged file"
-ok "setup-claude:work"
-
-# The merge's fragment check passes on jq's own error, so a jq that cannot run
-# is not reported as a broken fragment.
-mcs_run() { # $1: the directory whose jq the merge uses, $2: the fragment
-  HOME=$cc/home PATH=$1:/usr/bin:/bin "$root/bin/merge-claude-settings" "$2" >/dev/null 2>"$cc/err"
-}
-mkdir -p "$cc/badjq"
-printf '#!/bin/sh\necho "jq stub cannot run" >&2\nexit 2\n' >"$cc/badjq/jq"
-chmod +x "$cc/badjq/jq"
-printf '{' >"$cc/broken.json"
-printf '[]' >"$cc/array.json"
-mcs_run "$cc_jq_dir" "$cc/broken.json" && fail "merge-claude-settings merged a fragment that is not JSON"
-case $(cat "$cc/err") in
-  *"$cc/broken.json does not parse as a JSON object: jq: parse error"*) ;;
-  *) fail "merge-claude-settings on a fragment that is not JSON said: $(cat "$cc/err")" ;;
-esac
-mcs_run "$cc_jq_dir" "$cc/array.json" && fail "merge-claude-settings merged a fragment that is an array"
-[ "$(cat "$cc/err")" = "merge-claude-settings: $cc/array.json does not parse as a JSON object" ] \
-  || fail "merge-claude-settings on an array fragment said: $(cat "$cc/err")"
-mcs_run "$cc/badjq" "$root/home/.claude/settings.work.json" && fail "merge-claude-settings ran with a jq that cannot run"
-case $(cat "$cc/err") in
-  *"jq stub cannot run"*) ;;
-  *) fail "merge-claude-settings hid jq's own error: $(cat "$cc/err")" ;;
-esac
-ok "merge-claude-settings errors"
-
-# The work fragment for Cursor CLI. static keeps its own updater off. Its one
-# permission lets an edit in a worktree run without a prompt, for a session
-# started in the main checkout. It carries no denies, because
-# merge-cursor-config generates them.
-cur_frag=$root/home/.config/cursor/cli-config.work.json
-cur_got=$(jq -c '[type, .channel, .approvalMode, .permissions]' "$cur_frag" 2>&1) \
-  || fail "cursor fragment: $cur_frag does not parse: $cur_got"
-[ "$cur_got" = '["object","static","auto-review",{"allow":["Write(~/projects/**/*.worktrees/**)"]}]' ] \
-  || fail "cursor fragment: [type, channel, approvalMode, permissions] is $cur_got"
-ok "cursor fragment"
-
-# Cursor CLI's MCP servers. Each entry holds a url and nothing else, so no
-# entry starts a local command or carries a header.
-cur_mcp=$root/home/.cursor/mcp.json
-cur_got=$(jq -c '.mcpServers' "$cur_mcp" 2>&1) || fail "cursor mcp: $cur_mcp does not parse: $cur_got"
-[ "$cur_got" = '{"linear":{"url":"https://mcp.linear.app/mcp"},"grafana":{"url":"https://mcp.grafana.com/mcp"},"notion":{"url":"https://mcp.notion.com/mcp"},"wiz":{"url":"https://mcp.app.wiz.io"}}' ] \
-  || fail "cursor mcp: the servers are $cur_got"
-[ "$(jq -c 'keys' "$cur_mcp")" = '["mcpServers"]' ] || fail "cursor mcp: $cur_mcp holds more than mcpServers: $(jq -c 'keys' "$cur_mcp")"
-ok "cursor mcp"
-
-# merge-cursor-config in a temp HOME, with jq's own directory on PATH for the
-# reason setup-claude gives. The managed folder is a temp one too, absent until
-# a case writes it, so no run reads this Mac's.
-cur=$tmp_home/cursor
-mkdir -p "$cur"
-cur_cfg=$cur/home/.config/cursor/cli-config.json
-mcc_run() { # $1: the directory whose jq the merge uses, $2: the fragment
-  HOME=$cur/home PATH=$1:/usr/bin:/bin MERGE_CURSOR_MANAGED_DIR=$cur/managed \
-    "$root/bin/merge-cursor-config" "$2" >/dev/null 2>"$cur/err"
-}
-
-# A fresh Mac gets the fragment and nothing else.
-rm -rf "$cur/home"
-mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config on a fresh Mac exited nonzero: $(cat "$cur/err")"
-[ "$(jq -cS . "$cur_cfg")" = "$(jq -cS . "$cur_frag")" ] \
-  || fail "merge-cursor-config on a fresh Mac wrote: $(cat "$cur_cfg")"
-
-# The Mac's own keys survive, and a fragment key replaces the Mac's value
-# whole. The permission lists only grow: the Mac's entries keep their place, an
-# entry it has is not added twice, and a list the fragment lacks stays as it is.
-printf '%s\n' '{"model": "mine", "approvalMode": "allowlist", "display": {"mode": "zen", "hints": true}, "permissions": {"allow": ["Shell(ls)"], "deny": ["Read(mine)", "Read(.env)"], "ask": ["Shell(mine)"]}}' \
-  >"$cur_cfg"
-printf '%s\n' '{"approvalMode": "auto-review", "display": {"mode": "full"}, "permissions": {"allow": ["Shell(git)", "Shell(ls)"], "deny": ["Read(.env)", "Write(x)"]}}' \
-  >"$cur/lists.json"
-mcc_run "$cc_jq_dir" "$cur/lists.json" || fail "merge-cursor-config on a Mac's file exited nonzero: $(cat "$cur/err")"
-[ "$(jq -c . "$cur_cfg")" = '{"model":"mine","approvalMode":"auto-review","display":{"mode":"full"},"permissions":{"allow":["Shell(ls)","Shell(git)"],"deny":["Read(mine)","Read(.env)","Write(x)"],"ask":["Shell(mine)"]}}' ] \
-  || fail "merge-cursor-config on a Mac's file wrote: $(jq -c . "$cur_cfg")"
-
-# A second run changes nothing, so the file is not rewritten under a running
-# Cursor CLI.
-cur_before=$(stat -f "%i %m" "$cur_cfg")
-sleep 1
-mcc_run "$cc_jq_dir" "$cur/lists.json" || fail "merge-cursor-config's second run exited nonzero: $(cat "$cur/err")"
-[ "$(stat -f "%i %m" "$cur_cfg")" = "$cur_before" ] || fail "merge-cursor-config rewrote an unchanged file"
-
-# A run that changes the file keeps its mode and inode, for the reason
-# setup-claude:work gives.
-chmod 640 "$cur_cfg"
-cur_inode=$(stat -f %i "$cur_cfg")
-mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config's changing run exited nonzero: $(cat "$cur/err")"
-[ "$(jq -r .approvalMode "$cur_cfg")" = auto-review ] && [ "$(jq -r .channel "$cur_cfg")" = static ] \
-  || fail "merge-cursor-config's changing run wrote: $(jq -c . "$cur_cfg")"
-[ "$(stat -f %Lp "$cur_cfg")" = 640 ] || fail "merge-cursor-config changed the file's mode to $(stat -f %Lp "$cur_cfg")"
-[ "$(stat -f %i "$cur_cfg")" = "$cur_inode" ] || fail "merge-cursor-config replaced the file instead of writing it in place"
-ok "merge-cursor-config"
-
-# Each bad input fails before the script creates anything, with
-# merge-claude-settings' messages, so a fresh HOME stays empty.
-mcc_fails() { # $1: what the input is, $2: the jq directory, $3: the fragment
-  rm -rf "$cur/home"
-  mkdir -p "$cur/home"
-  mcc_run "$2" "$3" && fail "merge-cursor-config merged $1"
-  [ -z "$(ls -A "$cur/home")" ] || fail "merge-cursor-config wrote into HOME on $1: $(find "$cur/home")"
-}
-mcc_fails "a missing fragment" "$cc_jq_dir" "$cur/missing.json"
-[ "$(cat "$cur/err")" = "merge-cursor-config: $cur/missing.json is missing" ] \
-  || fail "merge-cursor-config on a missing fragment said: $(cat "$cur/err")"
-mcc_fails "a fragment that is not JSON" "$cc_jq_dir" "$cc/broken.json"
-case $(cat "$cur/err") in
-  *"$cc/broken.json does not parse as a JSON object: jq: parse error"*) ;;
-  *) fail "merge-cursor-config on a fragment that is not JSON said: $(cat "$cur/err")" ;;
-esac
-mcc_fails "a fragment that is an array" "$cc_jq_dir" "$cc/array.json"
-[ "$(cat "$cur/err")" = "merge-cursor-config: $cc/array.json does not parse as a JSON object" ] \
-  || fail "merge-cursor-config on an array fragment said: $(cat "$cur/err")"
-mcc_fails "with a jq that cannot run" "$cc/badjq" "$cur_frag"
-case $(cat "$cur/err") in
-  *"jq stub cannot run"*) ;;
-  *) fail "merge-cursor-config hid jq's own error: $(cat "$cur/err")" ;;
-esac
-ok "merge-cursor-config errors"
-
-# The denies Cursor CLI can't read from ~/.claude/settings.json itself. It reads
-# Bash() and ~- or /-anchored Read() there, so those are skipped. A pipe into a
-# shell never matches, because Cursor CLI checks each command of a pipeline on
-# its own, so it becomes a deny on that shell run with no arguments. Asks and
-# allows are never read.
-rm -rf "$cur/home" "$cur/managed"
-mkdir -p "$cur/home/.claude" "$cur/home/.config/cursor"
-printf '%s\n' '{"permissions": {"allow": ["Bash(ls)"], "ask": ["Bash(git push *)"], "deny": [
-  "Bash(git push --force *)", "Bash(* | bash)", "Bash(* | sh)", "Bash(* | zsh)",
-  "Read(~/.ssh/**)", "Read(/etc/master.passwd)", "Read(.env)",
-  "Edit(~/.aws/**)", "Edit(secrets/**)",
-  "mcp__claude_ai_Linear__DeleteCustomer", "mcp__claude_ai_Grafana_Cloud__query_azure_log_analytics",
-  "mcp__claude_ai_Notion__notion-calendar-*", "mcp__claude_ai_Slack__slack_add_reaction", "ReportFindings"]}}' \
-  >"$cur/home/.claude/settings.json"
-printf '%s\n' '{"permissions": {"allow": ["Shell(ls)"], "deny": ["Read(mine)"]}}' >"$cur_cfg"
-mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with Claude denies exited nonzero: $(cat "$cur/err")"
-[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)","Write(~/projects/**/*.worktrees/**)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)"]}' ] \
-  || fail "merge-cursor-config translated the Claude denies to: $(jq -c .permissions "$cur_cfg")"
-# An Mcp() deny binds only under the key mcp.json gives its server. The sample
-# above names every connector the merge translates.
-cur_got=$(jq -r --slurpfile mcp "$cur_mcp" '.permissions.deny[] | capture("^Mcp\\((?<k>[^:]+):").k
-  | select(. as $k | $mcp[0].mcpServers | has($k) | not)' "$cur_cfg")
-[ -z "$cur_got" ] || fail "merge-cursor-config writes Mcp() denies for $(echo $cur_got), which mcp.json has no server for"
-ok "merge-cursor-config claude denies"
-
-# The managed Claude settings: the main file and every .json in the drop-in
-# folder, deny only. Cursor CLI reads none of them, so Bash() and anchored
-# Read() are copied as they are. An entry that is already there, or that two
-# sources share, goes in once.
-mkdir -p "$cur/managed/managed-settings.d"
-printf '%s\n' '{"permissions": {"allow": ["Bash(ls)"], "deny": ["Bash(curl *)", "Read(~/.sample/config)", "Read(.env)", "Edit(~/.sample/config)"]}}' \
-  >"$cur/managed/managed-settings.json"
-printf '%s\n' '{"permissions": {"deny": ["mcp__claude_ai_Notion__notion-create-pages", "Read(sample.key)"]}}' \
-  >"$cur/managed/managed-settings.d/a.json"
-printf '%s\n' '{"env": {}}' >"$cur/managed/managed-settings.d/b.json"
-printf '%s\n' 'not json, and not read' >"$cur/managed/managed-settings.d/notes.txt"
-mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config with managed denies exited nonzero: $(cat "$cur/err")"
-[ "$(jq -c .permissions "$cur_cfg")" = '{"allow":["Shell(ls)","Write(~/projects/**/*.worktrees/**)"],"deny":["Read(mine)","Shell(bash:)","Shell(sh:)","Shell(zsh:)","Read(**/.env)","Write(~/.aws/**)","Write(**/secrets/**)","Mcp(linear:DeleteCustomer)","Mcp(grafana:query_azure_log_analytics)","Mcp(notion:notion-calendar-*)","Bash(curl *)","Read(~/.sample/config)","Write(~/.sample/config)","Mcp(notion:notion-create-pages)","Read(**/sample.key)"]}' ] \
-  || fail "merge-cursor-config translated the managed denies to: $(jq -c .permissions "$cur_cfg")"
-
-# A managed file that does not parse fails the run before it writes.
-printf '{' >"$cur/managed/managed-settings.d/c.json"
-cur_kept=$(cat "$cur_cfg")
-mcc_run "$cc_jq_dir" "$cur_frag" && fail "merge-cursor-config merged with a managed file that does not parse"
-case $(cat "$cur/err") in
-  *"merge-cursor-config: $cur/managed/managed-settings.d/c.json could not be read"*) ;;
-  *) fail "merge-cursor-config on a managed file that does not parse said: $(cat "$cur/err")" ;;
-esac
-[ "$(cat "$cur_cfg")" = "$cur_kept" ] || fail "merge-cursor-config wrote with a managed file that does not parse"
-rm -rf "$cur/managed"
-ok "merge-cursor-config managed denies"
-
-# A deny in a form the script does not know, or for a connector its table
-# lacks, fails before anything is written and names the entry.
-mcc_unknown() { # $1: the deny, $2: what the message must say
-  rm -rf "$cur/home"
-  mkdir -p "$cur/home/.claude"
-  jq -n --arg d "$1" '{permissions: {deny: ["Read(.env)", $d]}}' >"$cur/home/.claude/settings.json"
-  mcc_run "$cc_jq_dir" "$cur_frag" && fail "merge-cursor-config merged the deny $1"
-  [ -e "$cur/home/.config" ] && fail "merge-cursor-config wrote into HOME on the deny $1: $(find "$cur/home/.config")"
-  [ "$(cat "$cur/err")" = "merge-cursor-config: $cur/home/.claude/settings.json denies $1, $2" ] \
-    || fail "merge-cursor-config on the deny $1 said: $(cat "$cur/err")"
-}
-mcc_unknown "WebFetch(domain:example.com)" "a form this script does not translate"
-mcc_unknown "mcp__claude_ai_Gmail__send_email" "whose connector Gmail has no Cursor CLI key"
-ok "merge-cursor-config unknown denies"
-
-# Cursor CLI itself reads the merged file and keeps its updater off. It reads
-# $XDG_CONFIG_HOME/cursor, or ~/.cursor when that is unset, so both point into
-# the temp HOME. It rewrites the file with its defaults, so this runs last.
-if cur_agent=$(command -v cursor-agent); then
-  rm -rf "$cur/home"
-  mcc_run "$cc_jq_dir" "$cur_frag" || fail "merge-cursor-config before cursor-agent about exited nonzero: $(cat "$cur/err")"
-  cur_about=$(HOME=$cur/home XDG_CONFIG_HOME=$cur/home/.config "$cur_agent" about 2>&1) \
-    || fail "cursor-agent about exited nonzero: $cur_about"
-  printf '%s\n' "$cur_about" | grep -qE '^Latest +disabled$' \
-    || fail "cursor-agent about with the merged config did not show its updater off: $cur_about"
-  ok "cursor-agent updater off"
-else
-  printf 'skip cursor-agent updater off: cursor-agent is not on PATH\n'
-fi
 
 # check-cursor in a temp HOME. A brew stub names a temp prefix, and the
 # cursor-agent stub in its bin plays the cask's link.
@@ -2430,24 +1762,6 @@ chk_run "$chk/brew" && fail "check-cursor passed with no cursor-agent on PATH"
 [ "$(cat "$chk/err")" = "check-cursor: cursor-agent is not on PATH" ] \
   || fail "check-cursor with no cursor-agent on PATH said: $(cat "$chk/err")"
 ok "check-cursor"
-
-# setup-cursor's run text, run as mise runs it, against the same stubs. A
-# fresh HOME gets the fragment, then the check warns on the missing mode.
-chk_setup=$(yq -p toml -o json mise.toml | yq -r '.tasks."setup-cursor".run // ""' | sed "s|{{ config_root }}|$root|g")
-[ -n "$chk_setup" ] || fail "setup-cursor: mise.toml has no run text for it"
-chk_setup_run() {
-  HOME=$chk/home PATH=$chk_cask:$chk/jq:/usr/bin:/bin MERGE_CURSOR_MANAGED_DIR=$chk/managed \
-    sh -o errexit -c "$chk_setup" >"$chk/out" 2>"$chk/err"
-}
-rm -rf "$chk/home"
-mkdir -p "$chk/home"
-chk_setup_run || fail "setup-cursor on a fresh HOME failed: $(cat "$chk/err")"
-[ "$(jq -c '[.channel, .approvalMode]' "$chk_cfg")" = '["static","auto-review"]' ] \
-  || fail "setup-cursor on a fresh HOME wrote: $(cat "$chk_cfg")"
-grep -q 'has no privacy mode yet' "$chk/err" || fail "setup-cursor did not run check-cursor after the merge: $(cat "$chk/err")"
-chk_home 3
-chk_setup_run && fail "setup-cursor passed on privacy mode 3"
-ok "setup-cursor"
 
 # The status line script, run with a herdr stub that logs its arguments and
 # prints, so output leaking into the status line shows. The token names must
@@ -4016,7 +3330,7 @@ wire=$(cd "$tmp_home" && pwd -P)/setup
 mkdir -p "$wire/bin" "$wire/repo/bin" "$wire/repo/home/.claude" "$wire/repo/home/.config/cursor" \
   "$wire/home/.config/mise" "$wire/home/.claude/skills/unslop"
 cp mise.toml "$wire/repo/"
-cp bin/merge-claude-settings bin/merge-cursor-config bin/check-claude-denies bin/check-cursor "$wire/repo/bin/"
+cp bin/agent_settings.py bin/merge-claude-settings bin/merge-cursor-config bin/check-claude-denies bin/check-cursor "$wire/repo/bin/"
 ln -s "$root/config/mise/config.toml" "$wire/home/.config/mise/config.toml"
 ROOT_JSON=$root_json python3 - "$wire" <<'PY' || fail "agent link fixture"
 import json, os, pathlib, shutil, sys
@@ -4036,9 +3350,11 @@ for file in $local_files; do
   printf '%s\n' "$file" >"$wire/home/.claude/$file"
 done
 ln -s ../missing "$wire/home/.claude/skills/stale"
-printf '%s\n' '{"permissions":{"deny":["Edit(shared)"]}}' >"$wire/repo/home/.claude/settings.shared.json"
-printf '%s\n' '{"permissions":{"deny":["Edit(work)"]}}' >"$wire/repo/home/.claude/settings.work.json"
-cp "$cur_frag" "$wire/repo/home/.config/cursor/"
+printf '%s\n' '{"permissions":{"allow":[],"deny":["Edit(shared)"]}}' >"$wire/repo/home/.claude/settings.shared.json"
+printf '%s\n' '{"permissions":{"ask":[],"deny":["Edit(work)"]}}' >"$wire/repo/home/.claude/settings.work.json"
+cp home/.config/cursor/cli-config.work.json "$wire/repo/home/.config/cursor/"
+mkdir -p "$wire/managed/managed-settings.d"
+printf '%s\n' '{"permissions":{"deny":["Read(sample)"]}}' >"$wire/managed/managed-settings.json"
 cat >"$wire/bin/stub" <<'EOF'
 #!/bin/sh
 set -eu
@@ -4054,7 +3370,17 @@ case "${0##*/}:${1:-}" in
     printf '[{"plugin_id":"annotate","source":{"managed_path":"%s"}}]\n' "$WIRE" >"$HOME/.config/herdr/plugins.json"
     echo plugin >>"$WIRE/events" ;;
   shasum:*) echo "$PLUGIN_HASH" ;;
-  claude:plugin) echo '[]' ;;
+  claude:plugin)
+    echo "$*" >>"$HOME/plugin-calls"
+    case "$*" in
+      "plugin marketplace list --json") cat "$HOME/market" 2>/dev/null || echo '[]' ;;
+      "plugin marketplace add anthropics/claude-plugins-official")
+        echo '[{"name":"claude-plugins-official"}]' >"$HOME/market" ;;
+      "plugin list --json") cat "$HOME/plugins" 2>/dev/null || echo '[]' ;;
+      "plugin install mattpocock-skills@claude-plugins-official --scope user")
+        echo '[{"id":"mattpocock-skills@claude-plugins-official"}]' >"$HOME/plugins" ;;
+      *) exit 1 ;;
+    esac ;;
   claude:*|cursor-agent:*) touch "$HOME/model-attempt"; exit 1 ;;
   ln:*)
     jq -e '.permissions.deny | contains(["Edit(shared)", "Edit(work)"])' "$HOME/.claude/settings.json" >/dev/null
@@ -4070,13 +3396,14 @@ for tool in mise bat herdr shasum claude brew ln cursor-agent; do
 done
 ln -s "$cc_jq" "$wire/bin/jq"
 plugin_hash=$(awk -F= '/^  plugin_sha256=/ {print $2}' config/mise/config.toml)
-wire_mise() {
+wire_env() {
   (cd "$wire/repo" && env -i PATH="$wire/bin:/usr/bin:/bin" HOME="$wire/home" TERM=xterm-256color \
     WIRE="$wire" REAL_MISE="$mise_bin" PLUGIN_HASH="$plugin_hash" HOMEBREW_PREFIX="$wire" \
     MERGE_CURSOR_MANAGED_DIR="$wire/managed" DOTFILES="$wire/repo" MISE_CEILING_PATHS="$wire" \
     MISE_OFFLINE=1 MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false \
-    "$mise_bin" "$@") </dev/null >"$wire/out" 2>&1
+    "$@") </dev/null
 }
+wire_mise() { wire_env "$mise_bin" "$@" >"$wire/out" 2>&1; }
 wire_mise trust "$wire/repo/mise.toml" || fail "setup trust: $(cat "$wire/out")"
 for pass in first rerun; do
   : >"$wire/events"
@@ -4109,14 +3436,14 @@ PY
 done
 ok "bootstrap setup order, merged permissions and local files on rerun"
 
-for fragment in shared work; do
-  input="$wire/repo/home/.claude/settings.$fragment.json"
-  mv "$input" "$input.saved"
-  wire_mise run setup-claude && fail "setup-claude ignored a failed $fragment merge"
-  grep -Fq "$input" "$wire/out" || fail "expected a failed $fragment merge: $(cat "$wire/out")"
-  mv "$input.saved" "$input"
-done
-ok "setup-claude reports either failed merge"
+wire_env /usr/bin/python3 -IB "$root/tests/agent-settings.py" || fail "agent settings"
+ok "complete agent permissions, standalone setup, reruns and rejected inputs"
+
+cur_about=$(HOME=$wire/home XDG_CONFIG_HOME=$wire/home/.config cursor-agent about 2>&1) \
+  || fail "cursor-agent about exited nonzero: $cur_about"
+printf '%s\n' "$cur_about" | grep -qE '^Latest +disabled$' \
+  || fail "cursor-agent about with the merged config did not show its updater off: $cur_about"
+ok "cursor-agent updater off"
 
 rm "$wire/home/AGENTS.md" "$wire/home/.cursor/mcp.json"
 ln -s "$wire/home/.claude/keybindings.json" "$wire/home/.cursor/mcp.json"

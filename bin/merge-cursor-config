@@ -1,87 +1,82 @@
-#!/bin/sh
-# Merges a fragment into Cursor CLI's ~/.config/cursor/cli-config.json by
-# merge-claude-settings' rules, which its header lists. The lists that only
-# grow here are permissions.allow and permissions.deny.
-#
-# The same run adds to permissions.deny each Claude Code deny on this Mac that
-# Cursor CLI can't read itself, translated to Cursor CLI's forms: those in
-# ~/.claude/settings.json it skips, and every deny in the managed Claude
-# settings, which it never reads. Allows there are never read. A deny in a form
-# this script doesn't know fails the run and names the entry, so a new kind of
-# deny can't drop out unseen.
-#
-# Cursor CLI reads $XDG_CONFIG_HOME/cursor, and ~/.cursor when that is unset.
-# .zshenv sets it to ~/.config on every shell, so this path is written as is.
-set -eu
+#!/usr/bin/python3 -EsB
+import os
+import re
+import sys
+from pathlib import Path
 
-die() { echo "merge-cursor-config: $*" >&2; exit 1; }
-[ $# -eq 1 ] || die "usage: merge-cursor-config <fragment>"
-fragment=$1
-config=$HOME/.config/cursor/cli-config.json
-claude=$HOME/.claude/settings.json
-# The smoke test points this at a temp folder.
-managed=${MERGE_CURSOR_MANAGED_DIR:-/Library/Application Support/ClaudeCode}
+from agent_settings import CLAUDE, claude_fragments, fragment, merge, read
 
-# These checks run before the script creates anything, so a bad fragment
-# leaves HOME as it was.
-[ -f "$fragment" ] || die "$fragment is missing"
-jq_err=$(jq -e 'type == "object"' "$fragment" 2>&1 >/dev/null) \
-  || die "$fragment does not parse as a JSON object${jq_err:+: $jq_err}"
 
-# Prints the denies of Claude settings file $2 in Cursor CLI's forms, one JSON
-# string per line. $1 is "claude" for ~/.claude/settings.json, whose Bash()
-# and anchored Read() denies Cursor CLI already reads.
-translate() {
-  jq -r --arg src "$1" --arg file "$2" '
-    def anchored: test("^[~/]");
-    def inner: .[5:-1];
-    {"Linear": "linear", "Grafana_Cloud": "grafana", "Notion": "notion"} as $servers
-    | .permissions.deny // [] | .[]
-    | . as $e
-    | if test("^Bash\\(\\* \\| (bash|sh|zsh)\\)$") then
-        "Shell(\(capture("\\| (?<sh>[a-z]+)\\)$").sh):)"
-      elif test("^Bash\\(.*\\)$") then
-        if $src == "claude" then empty else . end
-      elif test("^Read\\(.*\\)$") then
-        inner | if anchored then (if $src == "claude" then empty else "Read(\(.))" end)
-                else "Read(**/\(.))" end
-      elif test("^Edit\\(.*\\)$") then
-        inner | if anchored then "Write(\(.))" else "Write(**/\(.))" end
-      elif . == "ReportFindings" then empty
-      elif test("^mcp__claude_ai_.+?__.") then
-        capture("^mcp__claude_ai_(?<server>.+?)__(?<tool>.+)$")
-        | if .server == "Slack" then empty
-          elif $servers[.server] then "Mcp(\($servers[.server]):\(.tool))"
-          else "error: \($file) denies \($e), whose connector \(.server) has no Cursor CLI key" end
-      else "error: \($file) denies \($e), a form this script does not translate" end
-    | tojson' "$2"
-}
+def user_denies():
+    sources = claude_fragments()
+    retry = "Run `mise run setup-claude` first."
+    try:
+        rules = read(CLAUDE, required=("deny",))["permissions"]["deny"]
+    except (OSError, ValueError):
+        sys.exit(f"Cannot read Claude Code denies. {retry}")
+    for source in sources:
+        if set(source["permissions"]["deny"]).difference(rules):
+            sys.exit(f"Claude Code denies are incomplete. {retry}")
+    return rules
 
-generated=$(mktemp)
-merged=$(mktemp)
-trap 'rm -f "$generated" "$merged"' EXIT
-if [ -f "$claude" ]; then
-  translate claude "$claude" >>"$generated" || die "$claude could not be read"
-fi
-for f in "$managed/managed-settings.json" "$managed/managed-settings.d"/*.json; do
-  [ -f "$f" ] || continue
-  translate managed "$f" >>"$generated" || die "$f could not be read"
-done
-bad=$(jq -r 'select(startswith("error: ")) | ltrimstr("error: ")' "$generated")
-[ -z "$bad" ] || die "$(printf '%s\n' "$bad" | head -1)"
 
-mkdir -p "$HOME/.config/cursor"
-[ -e "$config" ] || printf '{}\n' >"$config"
-jq --slurpfile frag "$fragment" --slurpfile gen "$generated" '
-  ($frag[0].permissions // {}) as $p
-  | ($p + if $gen == [] then {} else {deny: (($p.deny // []) + $gen)} end) as $want
-  | reduce ("allow", "deny") as $list (.;
-      if $want | has($list) then
-        .permissions[$list] = reduce $want[$list][] as $e (.permissions[$list] // [];
-          if index([$e]) then . else . + [$e] end)
-      else . end)
-  | reduce ($frag[0] | del(.permissions) | to_entries[]) as $e (.; .[$e.key] = $e.value)
-' "$config" >"$merged"
-if ! jq -e --slurpfile old "$config" '. == $old[0]' "$merged" >/dev/null; then
-  cat "$merged" >"$config"
-fi
+def managed_denies():
+    root = Path(os.environ.get("MERGE_CURSOR_MANAGED_DIR", "/Library/Application Support/ClaudeCode"))
+    directory = root / "managed-settings.d"
+    if not os.access(directory, os.R_OK | os.X_OK):
+        sys.exit("Cannot read the managed Claude Code settings directory")
+    rules = []
+    try:
+        # A glob can hide directory read errors as an empty match.
+        files = sorted(p for p in directory.iterdir() if p.name.endswith(".json"))
+        for path in [root / "managed-settings.json", *files]:
+            if not path.is_file():
+                sys.exit("Missing managed Claude Code settings file")
+            rules.extend(read(path).get("permissions", {}).get("deny", []))
+    except (OSError, ValueError):
+        sys.exit("Cannot discover or read valid managed Claude Code settings")
+    if not rules:
+        sys.exit("No managed Claude Code denies found")
+    return rules
+
+
+def translate(rule):
+    # Cursor CLI checks each command in a pipeline separately.
+    pipe = re.fullmatch(r"Bash\(\* \| (bash|sh|zsh)\)", rule)
+    if pipe:
+        return f"Shell({pipe[1]}:)"
+    if re.fullmatch(r"Bash\(.+\)", rule):
+        return rule
+    file_rule = re.fullmatch(r"(Read|Edit)\((.+)\)", rule)
+    if file_rule:
+        action, path = file_rule.groups()
+        if not path.startswith(("~", "/")):
+            path = "**/" + path
+        return f"{'Write' if action == 'Edit' else 'Read'}({path})"
+    if rule == "ReportFindings":
+        return None
+    connector = re.fullmatch(r"mcp__claude_ai_(.+?)__(.+)", rule)
+    if connector:
+        server, tool = connector.groups()
+        if server == "Slack":
+            return None
+        keys = {"Linear": "linear", "Grafana_Cloud": "grafana", "Notion": "notion"}
+        if server not in keys:
+            sys.exit("No Cursor CLI key for a denied Claude Code connector")
+        return f"Mcp({keys[server]}:{tool})"
+    sys.exit("Unknown Claude Code deny form")
+
+
+if len(sys.argv) != 1:
+    sys.exit("usage: merge-cursor-config")
+
+cursor = fragment(".config/cursor/cli-config.work.json", "allow")
+for key in ("channel", "approvalMode"):
+    if not isinstance(cursor.get(key), str):
+        sys.exit(f"Missing or invalid Cursor CLI {key}")
+denies = cursor["permissions"].setdefault("deny", [])
+for rule in user_denies() + managed_denies():
+    translated = translate(rule)
+    if translated is not None:
+        denies.append(translated)
+merge(Path.home() / ".config/cursor/cli-config.json", cursor)

@@ -1,46 +1,9 @@
-#!/bin/sh
-# Merges a fragment into ~/.claude/settings.json. setup-claude passes the
-# shared fragment and setup-claude:work the work one, so the two tasks run
-# one merge and cannot drift.
-#
-# Every Mac keeps its own ~/.claude/settings.json, because Claude Code and
-# herdr write into it. A fragment's permissions.allow, permissions.deny and
-# permissions.ask are added to whatever is there, and nothing is removed or
-# reordered. It skips a list the fragment lacks, so a Mac never gains an empty
-# one it was not given. Every other key
-# of the fragment replaces the Mac's value whole, objects included, because
-# the repo owns those settings. It rewrites the file only on a change, so a
-# running Claude Code sees no needless write, and in place, so the mode
-# survives.
-set -eu
+#!/usr/bin/python3 -EsB
+import sys
 
-die() { echo "merge-claude-settings: $*" >&2; exit 1; }
-[ $# -eq 1 ] || die "usage: merge-claude-settings <fragment>"
-fragment=$1
-settings=$HOME/.claude/settings.json
+from agent_settings import CLAUDE, claude_fragments, merge
 
-# These checks run before the script creates anything, so a bad fragment
-# leaves HOME as it was.
-[ -f "$fragment" ] || die "$fragment is missing"
-# -e fails on no output too, so an empty or truncated file cannot merge nothing.
-# jq's own error goes into the message, so a jq that cannot run is not taken
-# for a broken fragment.
-jq_err=$(jq -e 'type == "object"' "$fragment" 2>&1 >/dev/null) \
-  || die "$fragment does not parse as a JSON object${jq_err:+: $jq_err}"
+if len(sys.argv) != 1:
+    sys.exit("usage: merge-claude-settings")
 
-mkdir -p "$HOME/.claude"
-[ -e "$settings" ] || printf '{}\n' >"$settings"
-merged=$(mktemp)
-trap 'rm -f "$merged"' EXIT
-jq --slurpfile frag "$fragment" '
-  ($frag[0].permissions // {}) as $want
-  | reduce ("allow", "deny", "ask") as $list (.;
-      if $want | has($list) then
-        (.permissions[$list] // []) as $have
-        | .permissions[$list] = $have + [$want[$list][] | select(IN($have[]) | not)]
-      else . end)
-  | reduce ($frag[0] | del(.permissions) | to_entries[]) as $e (.; .[$e.key] = $e.value)
-' "$settings" >"$merged"
-if ! jq -e --slurpfile old "$settings" '. == $old[0]' "$merged" >/dev/null; then
-  cat "$merged" >"$settings"
-fi
+merge(CLAUDE, *claude_fragments())

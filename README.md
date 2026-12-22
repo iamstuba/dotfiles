@@ -45,7 +45,19 @@ Containers
 
 Cursor CLI
 
-- Run `cursor-agent login` from a terminal and pick the team in the browser. Then run `mise run setup-cursor`, which checks the privacy mode the sign-in recorded.
+- Run `cursor-agent login` from a terminal and pick the team in the browser.
+  Then run `mise run setup-cursor` in the clone. It merges the settings
+  and checks the cask and the privacy mode the sign-in recorded.
+- After a change to either Claude Code fragment, run `mise run setup-claude`
+  before `mise run setup-cursor`. Bootstrap runs them in that order.
+  If the merged Claude Code denies are missing or incomplete, Cursor CLI
+  setup stops before writing. It never runs Claude Code plugin setup.
+- Cursor CLI setup adds applicable Claude Code denies, including local
+  and managed denies. It does not copy allows or asks. Both setups keep
+  old permissions, so remove obsolete entries locally in both files.
+  Cursor CLI setup sets `channel` to `static` and `approvalMode` to
+  `auto-review`. `Write(~/projects/**/*.worktrees/**)` allows edit-tool
+  writes in worktrees. It does not protect the main checkout.
 - Run `cursor-agent mcp list`, then `cursor-agent mcp login <server>` for each of `linear`, `grafana`, `notion` and `wiz` that it says needs sign-in. Leave Wiz's write scope unticked. A sign-in holds for one repo or worktree and its subfolders, or for one folder outside any repo, so repeat this step in each new one.
 - Rerun `mise run setup-agents` from a terminal, not from an agent session.
   It reports missing or incorrect agent links by path. It leaves local files
@@ -165,7 +177,7 @@ homes with external commands stubbed. It does not run live connector checks.
 
 ## Layout
 
-- `mise.toml` declares file and directory links, macOS defaults, hooks and tasks that need the clone. Bootstrap merges both Claude settings files and links Docker plugins before `setup-cursor` reads the merged settings.
+- `mise.toml` declares file and directory links, macOS defaults, hooks and tasks that need the clone. Bootstrap links Docker plugins between the two agent settings tasks.
 - `Brewfile` lists the Homebrew packages.
 - `config/mise/config.toml` holds tools, settings, environment variables, the JDK import hook and global tasks. Only the file links into `~/.config/mise/`. Local settings and `conf.d` stay beside it.
 - `config/`: mirrors `~/.config`. `home/`: mirrors `$HOME` for everything outside `~/.config`. `bin/`: scripts on PATH.

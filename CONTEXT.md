@@ -97,7 +97,7 @@ _Avoid_: Cursor, Grok Build, agent CLI
 _Avoid_: CLAUDE.md, rules file, system prompt
 
 **Shared settings**:
-`setup-claude` merges `home/.claude/settings.shared.json` into `~/.claude/settings.json`. `setup-claude:work` adds the deny and ask lists from `home/.claude/settings.work.json`. Both preserve local permissions, so removing an obsolete deny requires a local edit. Claude Code and herdr write to the same file. It stays untracked.
+`mise run setup-claude` validates `home/.claude/settings.shared.json` and `home/.claude/settings.work.json` before merging both into `~/.claude/settings.json`. Then `mise run setup-cursor` checks that the merged denies include both fragments. It adds applicable user and managed denies to `~/.config/cursor/cli-config.json`. Claude Code keeps its asks. Both files stay untracked and keep local permissions.
 _Avoid_: settings template, base settings, tracked settings
 
 **Status line**:
