@@ -150,16 +150,15 @@ elif ! gh auth status >/dev/null 2>&1; then
   gh auth login -w -p ssh --skip-ssh-key -s "$scopes"
 fi
 
-ask GIT_NAME "Git name"
-ask GIT_EMAIL "Git email"
-# Profiles are optional, so no terminal means none.
-if [ -z "${GIT_PROFILES+set}" ]; then
-  GIT_PROFILES=
-  if [ -t 0 ]; then
+if [ ! -f "$HOME/.gitconfig-local" ]; then
+  ask GIT_NAME "Git name"
+  ask GIT_EMAIL "Git email"
+  if [ -z "${GIT_PROFILES+set}" ] && [ -t 0 ]; then
     printf 'Git profiles as dir=email[=github|gitlab], comma separated, or empty: '
     read -r GIT_PROFILES
   fi
 fi
+GIT_PROFILES=${GIT_PROFILES:-}
 export GIT_NAME GIT_EMAIL GIT_PROFILES
 
 # Work only, by miserc, so a personal Mac never logs into GitLab. A
@@ -176,8 +175,9 @@ fi
 
 # Here so the passphrase prompts are early; setup-git only generates when missing.
 make_key() {
+  [ ! -L "$1" ] && [ ! -e "$1.pub" ] && [ ! -L "$1.pub" ] || die "repair the key pair at $1 by hand"
   run mkdir -p "$HOME/.ssh"
-  run ssh-keygen -t ed25519 -C "$GIT_EMAIL" -f "$1"
+  run ssh-keygen -t ed25519 -C "${GIT_EMAIL:-}" -f "$1"
   run ssh-add --apple-use-keychain "$1"
 }
 [ -f "$key" ] || make_key "$key"

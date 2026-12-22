@@ -168,7 +168,7 @@ run = [
 
 [tasks.setup-git]
 description = "Write the local git identity, profiles and SSH key; flip remotes to SSH."
-run = "{{ config_root }}/bin/setup-git"
+run = '"{{ config_root }}/bin/setup-git" --add-profiles'
 
 [tasks.setup-claude]
 description = "Merge the shared deny list and settings into Claude Code's settings and install mattpocock-skills."

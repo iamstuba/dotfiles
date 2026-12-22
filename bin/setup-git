@@ -6,7 +6,14 @@
 set -eu
 
 die() { echo "setup-git: $*" >&2; exit 1; }
-case "${1:-}" in "") ;; --dry-run) DRY_RUN=1 ;; *) die "unknown argument $1" ;; esac
+add_profiles=false
+for arg do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --add-profiles) add_profiles=true ;;
+    *) die "unknown argument $arg" ;;
+  esac
+done
 run() { if [ "${DRY_RUN:-}" ]; then printf '+ %s\n' "$*"; else "$@"; fi; }
 
 DOTFILES=${DOTFILES:-$HOME/projects/iamstuba/dotfiles}
@@ -24,11 +31,14 @@ ask() {
   fi
   eval "$1=\$val"
 }
-ask GIT_NAME "Git name"
-ask GIT_EMAIL "Git email"
+local_config=$HOME/.gitconfig-local
+if [ ! -e "$local_config" ] && [ ! -L "$local_config" ]; then
+  ask GIT_NAME "Git name"
+  ask GIT_EMAIL "Git email"
+fi
 if [ -z "${GIT_PROFILES+set}" ]; then
   GIT_PROFILES=
-  if [ -t 0 ]; then
+  if [ -t 0 ] && { [ ! -f "$local_config" ] || "$add_profiles"; }; then
     printf 'Profiles as dir=email[=github|gitlab], comma separated, or empty: '
     read -r GIT_PROFILES
   fi
@@ -44,51 +54,150 @@ else
   default_key=$github_key
 fi
 
-# Sets dir, email, name and profile_key from one entry, or stops.
-parse_profile() {
-  dir=${1%%=*}
-  rest=${1#*=}
-  email=${rest%%=*}
-  key_name=github
-  [ "$dir" != "$1" ] && [ -n "$dir" ] && [ -n "$email" ] || die "profile '$1' is not dir=email"
-  if [ "$email" != "$rest" ]; then
-    key_name=${rest#*=}
-    case "$key_name" in *=*) die "profile '$1' has more than three fields" ;; esac
-  fi
-  case "$key_name" in
-    github) profile_key=$github_key ;;
-    gitlab)
-      [ "$machine_env" = work ] || die "profile '$1' names the GitLab key, which only the work Mac has"
-      profile_key=$gitlab_key ;;
-    *) die "profile '$1' names key '$key_name'; use github or gitlab" ;;
-  esac
-  name=$(basename "$dir" | tr '[:upper:]' '[:lower:]')
-}
+# Check before contacting either forge. Check again before writing because
+# the owner may have edited the files during browser login.
+identity() {
+  /usr/bin/python3 -IB - "$1" "$default_key" "$github_key" "$gitlab_key" "${DRY_RUN:-}" <<'PY'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
 
-# Runs $1 once per entry with parse_profile's variables set. Globbing is off,
-# so an entry holding * or ? stays as typed and never matches a file name.
-each_profile() {
-  old_ifs=$IFS
-  IFS=,
-  set -f
-  for entry in $GIT_PROFILES; do
-    IFS=$old_ifs
-    entry=$(printf '%s' "$entry" | sed 's/^ *//; s/ *$//')
-    [ -n "$entry" ] || continue
-    parse_profile "$entry"
-    "$1"
-  done
-  set +f
-  IFS=$old_ifs
-}
+action, default_key, github, gitlab, dry_run = sys.argv[1:]
+home = Path.home()
+local = home / ".gitconfig-local"
+keys = {"github": github}
+if default_key == gitlab:
+    keys["gitlab"] = gitlab
 
-# Checked whole before any login, key or file, so a bad entry leaves the Mac as it was.
-seen=
-check_unique() {
-  case " $seen " in *" $name "*) die "two profiles would share ~/.gitconfig-$name; rename one directory" ;; esac
-  seen="${seen:-} $name"
+def die(reason):
+    sys.exit(f"setup-git: {reason}")
+
+def email(value, source):
+    if not re.fullmatch(r'[^@\s<>,=]+@[^@\s<>,=]+', value):
+        die(f"repair the email address in {source}")
+    return value
+
+def directory(value):
+    if (not value.startswith(("~/", "/")) or not value.isprintable()
+            or any(c in value for c in '*?[]"\\') or ".." in Path(value).parts):
+        die(f"use a literal absolute or ~/ directory for {value!r}")
+    path = Path(value).expanduser()
+    if path == home or not path.name or path.name.lower() == "local":
+        die(f"choose a different profile directory for {value!r}")
+    return path
+
+def quote(value):
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+def user(address, key, name=None):
+    line = f"\tname = {quote(name)}\n" if name else ""
+    return f"[user]\n{line}\temail = {quote(address)}\n\tsigningkey = {quote(key + '.pub')}\n"
+
+def write(path, text, mode="x"):
+    if dry_run:
+        print(f"+ {'write' if mode == 'x' else 'append'} {path}\n{text}")
+    else:
+        with path.open(mode) as out:
+            out.write(text)
+
+def read_identity(file):
+    if file.is_symlink() or not file.is_file():
+        die(f"restore a regular file at {file} by hand")
+    result = subprocess.run(["git", "config", "--file", file, "--no-includes", "--null", "--list"],
+                            stdout=subprocess.PIPE)
+    if result.returncode:
+        die(f"repair Git config syntax in {file}")
+    values = {}
+    includes = []
+    for item in result.stdout.decode().split("\0")[:-1]:
+        field, _, value = item.partition("\n")
+        if field.startswith(("include.", "includeif.")):
+            match = re.fullmatch(r"includeif\.gitdir/i:(.+)/\.path", field)
+            if file != local or not match:
+                die(f"inspect and repair the include in {file}")
+            includes.append((directory(match[1]), value))
+        elif field in ("user.name", "user.email", "user.signingkey", "commit.gpgsign", "gpg.format"):
+            if field in values or includes or not value.strip() or not value.isprintable():
+                die(f"repair {field} in {file} before the profile includes")
+            values[field] = value
+    signing = values.get("commit.gpgsign", "" if file == local else "true")
+    if values.get("gpg.format", "ssh") != "ssh" or signing.lower() not in ("yes", "true", "on", "1"):
+        die(f"enable SSH commit signing in {file}")
+    key = str(Path(values.get("user.signingkey", "")).expanduser()).removesuffix(".pub")
+    if key not in keys.values():
+        die(f"repair user.signingkey in {file}")
+    return values.get("user.name"), email(values.get("user.email", ""), file), key, includes
+
+def target_for(path):
+    return home / (".gitconfig-" + path.name.lower())
+
+existing = {}
+defaults = ""
+if local.exists() or local.is_symlink():
+    name, address, key, includes = read_identity(local)
+    if not name or key != default_key:
+        die(f"repair user.name and user.signingkey in {local} for {default_key}")
+    if os.getenv("GIT_NAME", name) != name or os.getenv("GIT_EMAIL", address) != address:
+        die(f"identity conflicts with {local}; unset GIT_NAME and GIT_EMAIL or edit it by hand")
+    for path, included in includes:
+        target = target_for(path)
+        if target in existing or home / Path(included).expanduser() != target:
+            die(f"repair the include for {path} in {local}")
+        profile_name, addr, key, _ = read_identity(target)
+        if profile_name and profile_name != name:
+            die(f"repair user.name in {target}")
+        existing[target] = (str(path).casefold(), addr, key)
+else:
+    name = os.environ["GIT_NAME"]
+    if not name.strip() or not name.isprintable():
+        die("provide a nonempty Git name on one line")
+    address = email(os.environ["GIT_EMAIL"], "GIT_EMAIL")
+    defaults = user(address, default_key, name) + "[commit]\n\tgpgsign = true\n"
+
+profiles = {}
+request = os.environ["GIT_PROFILES"]
+for entry in request.split(",") if request else []:
+    fields = entry.strip(" ").split("=")
+    if len(fields) not in (2, 3):
+        die(f"expected dir=email[=github|gitlab] for {entry!r}")
+    path = directory(fields[0])
+    key = keys.get(fields[2] if len(fields) == 3 else "github")
+    if not key:
+        die(f"unknown or unavailable provider for {path}")
+    target = target_for(path)
+    if target in profiles:
+        die(f"two profiles would share {target}")
+    addr = email(fields[1], "GIT_PROFILES")
+    if target in existing:
+        if existing[target] != (str(path).casefold(), addr, key):
+            die(f"profile conflict for {path}; check {target} and its include in {local}")
+    elif target.exists() or target.is_symlink():
+        die(f"inspect {target} and add its include in {local} by hand")
+    profiles[target] = (path, addr, key)
+
+for key in keys.values():
+    pair = (Path(key), Path(key + ".pub"))
+    if any(os.path.lexists(p) for p in pair):
+        if not all(p.is_file() and not p.is_symlink() and p.stat().st_size for p in pair):
+            die(f"restore both {key} and {key}.pub by hand before retrying")
+
+if action == "check":
+    print(address)
+else:
+    includes = ""
+    for target, (path, address, key) in profiles.items():
+        if target in existing:
+            continue
+        write(target, user(address, key))
+        includes += f'\n[includeIf "gitdir/i:{path}/"]\n\tpath = "~/{target.name}"\n'
+    if defaults or includes:
+        write(local, defaults + includes, "x" if defaults else "a")
+PY
 }
-each_profile check_unique
+export GIT_NAME GIT_EMAIL GIT_PROFILES
+GIT_EMAIL=$(identity check)
 
 # -p ssh keeps gh out of git's credential config; the key upload is ours.
 if ! gh auth status >/dev/null 2>&1; then
@@ -148,61 +257,7 @@ if [ "$machine_env" = work ]; then
   fi
 fi
 
-# Local files, never overwritten: identity is edited by hand after this.
-write() {
-  if [ -f "$1" ]; then
-    echo "setup-git: $1 exists, left alone"
-    cat >/dev/null
-  elif [ "${DRY_RUN:-}" ]; then
-    echo "+ write $1"
-    sed 's/^/    /'
-  else
-    cat >"$1"
-  fi
-}
-
-# Appended, never inserted: an include after [user] is what lets the profile
-# win inside its directory.
-append() {
-  if [ "${DRY_RUN:-}" ]; then
-    echo "+ append $1"
-    sed 's/^/    /'
-  else
-    cat >>"$1"
-  fi
-}
-
-local_config=$HOME/.gitconfig-local
-includes=
-write_profile() {
-  printf '[user]\n\temail = %s\n\tsigningkey = %s.pub\n' "$email" "$profile_key" | write "$HOME/.gitconfig-$name"
-  include="[includeIf \"gitdir/i:$dir/\"]
-	path = ~/.gitconfig-$name"
-  # An existing Mac gets the profiles it lacks; a fresh one gets them all at once below.
-  if [ ! -f "$local_config" ]; then
-    includes="$includes
-$include"
-  elif ! grep -qxF "[includeIf \"gitdir/i:$dir/\"]" "$local_config"; then
-    printf '\n%s\n' "$include" | append "$local_config"
-  fi
-}
-each_profile write_profile
-
-printf '[user]\n\tname = %s\n\temail = %s\n\tsigningkey = %s.pub\n[commit]\n\tgpgsign = true\n%s\n' \
-  "$GIT_NAME" "$GIT_EMAIL" "$default_key" "$includes" | write "$local_config"
-
-# [user] is the owner's, so the work Mac still signing with another key gets a
-# note and no edit. git signs with the key whether the path is spelled with ~
-# or $HOME and names the private or the public half.
-if [ "$machine_env" = work ] && [ -f "$local_config" ]; then
-  signs=$(git config --file "$local_config" --get user.signingkey || true)
-  resolved=$signs
-  # shellcheck disable=SC2088  # matching the literal ~ a hand edit writes
-  case "$resolved" in "~/"*) resolved=$HOME/${resolved#"~/"} ;; esac
-  if [ "${resolved%.pub}" != "$gitlab_key" ]; then
-    echo "setup-git: ~/.gitconfig-local signs with ${signs:-no key}; the work Mac signs with ~/.ssh/id_ed25519_gitlab.pub. Edit [user] by hand."
-  fi
-fi
+identity write
 
 run gh config set git_protocol ssh
 

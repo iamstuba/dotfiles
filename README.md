@@ -137,9 +137,15 @@ brew where it exists and Homebrew's otherwise. A failed install prints a
 warning, and the rest of bootstrap still runs. SketchyBar and Borders build
 from source, which is the slow part of a fresh Mac.
 
-On a Mac set up by hand, move `~/.gitconfig` aside first. Git reads
-`~/.config/git/config`, where this repo's git config is linked, only while that
-file does not exist, and `mise run check` warns when it finds one.
+Git reads `~/.config/git/config` before `~/.gitconfig`. Later single values
+can override the identity or signing key. Run `git config --show-origin --list`
+in the affected repo before editing the local files by hand. Avoid
+`git config --global`. It can write through the link into this checkout.
+
+To add a directory profile, run `mise run setup-git` in the clone. Enter
+`dir=email[=github|gitlab]` with an absolute or `~/` path. Separate profiles
+with commas. The provider defaults to GitHub. Setup reuses the default in
+`~/.gitconfig-local` and stops if a profile conflicts with an existing file.
 
 `mise run check` parses the manifest and runs every script, dry or, for the installer and setup-git, for real in a temp HOME against stub forge CLIs.
 

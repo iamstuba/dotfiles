@@ -3,7 +3,8 @@
 # last block here pulls in. A clone with no setup-git run yet still has a working
 # git, just an anonymous one.
 #
-# Reached as ~/.config/git/config, which git reads only while ~/.gitconfig is absent.
+# Git reads `~/.config/git/config` first. A later value in `~/.gitconfig`
+# can override a single value here, including the signing key.
 
 [alias]
 	# A gitconfig alias is a pipeline worth calling as `git <word>`. Plain git

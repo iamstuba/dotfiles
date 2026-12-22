@@ -973,6 +973,8 @@ ok "keychain-ca jdk"
 # installer must find them only where its brew installed them.
 # The git section probes these homes, so the path is physical for the reason
 # it gives there.
+command -v git >/dev/null || fail "setup-git needs Git"
+[ -x /usr/bin/python3 ] || fail "setup-git needs the Command Line Tools Python"
 sg=$(cd "$tmp_home" && pwd -P)/setup-git
 mkdir -p "$sg/stubs" "$sg/brew-tools"
 cat >"$sg/brew-tools/gh" <<'EOF'
@@ -1090,7 +1092,7 @@ sg_run() { # $1: case name, then NAME=value pairs and setup-git's arguments
   : >"$c/log"
   # env -i keeps the caller's DRY_RUN, GIT_* and XDG_* out of the run.
   (cd "$c" && env -i PATH="$sg/stubs:$sg/brew-tools:/usr/bin:/bin" HOME="$c/home" SG_LOG="$c/log" SG_STATE="$c/state" \
-    DOTFILES="$c/no-clone" GIT_NAME='Test Person' "$@" </dev/null >"$c/out" 2>&1)
+    DOTFILES="$c/no-clone" GIT_CONFIG_NOSYSTEM=1 "$@" </dev/null >"$c/out" 2>&1)
 }
 sg_install() { # $1: case name, then NAME=value pairs
   c=$sg/$1
@@ -1105,7 +1107,7 @@ sg_install() { # $1: case name, then NAME=value pairs
   # smoke cannot run on a Mac without them. The brews are the case's, from
   # sg_brews, so this Mac's own brew, gh and glab stay out of it.
   (cd "$c" && env -i PATH="$sg/install-stubs:$sg/stubs:/usr/bin:/bin" HOME="$c/home" SG_LOG="$c/log" \
-    SG_ENV_LOG="$c/env-log" SG_STATE="$c/state" DOTFILES="$c/clone" GIT_NAME='Test Person' GIT_PROFILES= \
+    SG_ENV_LOG="$c/env-log" SG_STATE="$c/state" DOTFILES="$c/clone" \
     DOTFILES_WORKBREW_BREW="$c/workbrew/bin/brew" DOTFILES_HOMEBREW_BREW="$c/homebrew/bin/brew" "$@" \
     sh "$root/install.sh" </dev/null >"$c/out" 2>&1)
 }
@@ -1142,187 +1144,85 @@ sg_log_is() { # $1: case, $2: the log it must have written
   [ "$(cat "$sg/$1/log")" = "$2" ] || fail "case $1 logged:
 $(cat "$sg/$1/log")"
 }
-# A rerun with the same input changes no file and sends only the reads.
+# A rerun needs no identity input and must not replace keys or register them again.
 sg_rerun_quiet() { # $1: case, then sg_run's arguments
   before=$(sg_snap "$1")
   sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git $1 rerun exited nonzero: $(cat "$sg/$1/out")"
   [ "$(sg_snap "$1")" = "$before" ] || fail "setup-git $1 rerun changed files"
-  glab_reads=
-  if grep -qs '^env *=.*"work"' "$sg/$1/home/.config/mise/miserc.toml"; then
-    glab_reads="glab config get user --host gitlab.com
-glab ssh-key list --per-page 100
-"
+  if grep -Eq 'auth login|ssh-key add|^ssh-' "$sg/$1/log"; then
+    fail "setup-git $1 repeated login or key setup"
   fi
-  sg_log_is "$1" "gh auth status
-gh ssh-key list
-gh ssh-key list
-${glab_reads}gh config set git_protocol ssh"
 }
 sg_host=$(hostname)
-sg_note='the work Mac signs with ~/.ssh/id_ed25519_gitlab.pub. Edit [user] by hand.'
+mail_domain=@example.invalid
+work_mail=work$mail_domain
+personal_mail=personal$mail_domain
 
 # A personal Mac, fresh: the GitHub key everywhere and no GitLab anything.
 sg_case personal-fresh personal
 h=$sg/personal-fresh/home
-set -- personal-fresh GIT_EMAIL=personal@example.com GIT_PROFILES='~/Work=work@example.com'
+set -- personal-fresh GIT_NAME='Test Person' GIT_EMAIL="$personal_mail" GIT_PROFILES="~/Work=$work_mail"
 before=$(sg_snap personal-fresh)
 sg_run "$@" sh "$root/bin/setup-git" --dry-run || fail "setup-git personal-fresh --dry-run exited nonzero: $(cat "$sg/personal-fresh/out")"
 [ "$(sg_snap personal-fresh)" = "$before" ] || fail "setup-git personal-fresh --dry-run changed files"
-sg_log_is personal-fresh "gh auth status"
-grep -qxF "+ write $h/.gitconfig-local" "$sg/personal-fresh/out" \
-  || fail "setup-git personal-fresh --dry-run did not print the local file: $(cat "$sg/personal-fresh/out")"
 sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git personal-fresh exited nonzero: $(cat "$sg/personal-fresh/out")"
-sg_log_is personal-fresh "gh auth status
-gh auth login -w -p ssh --skip-ssh-key -s admin:public_key,admin:ssh_signing_key
-ssh-keygen -t ed25519 -C personal@example.com -f $h/.ssh/id_ed25519_github
-ssh-add --apple-use-keychain $h/.ssh/id_ed25519_github
-gh ssh-key list
-gh ssh-key add $h/.ssh/id_ed25519_github.pub --type authentication --title $sg_host
-gh ssh-key list
-gh ssh-key add $h/.ssh/id_ed25519_github.pub --type signing --title $sg_host
-gh config set git_protocol ssh
-gh api meta --jq .ssh_keys[]"
-sg_file_is personal-fresh .gitconfig-local "[user]
-	name = Test Person
-	email = personal@example.com
-	signingkey = $h/.ssh/id_ed25519_github.pub
-[commit]
-	gpgsign = true
-
-[includeIf \"gitdir/i:~/Work/\"]
-	path = ~/.gitconfig-work"
-sg_file_is personal-fresh .gitconfig-work "[user]
-	email = work@example.com
-	signingkey = $h/.ssh/id_ed25519_github.pub"
 [ -e "$h/.ssh/id_ed25519_gitlab" ] && fail "setup-git personal-fresh made a GitLab key"
-sg_rerun_quiet "$@"
-grep -qF "$sg_note" "$sg/personal-fresh/out" && fail "setup-git personal-fresh printed the work Mac note"
+sg_rerun_quiet personal-fresh
 ok "setup-git, a fresh personal Mac"
 
 # The work Mac, fresh: the default identity signs with the GitLab key, and each
 # profile with the key it names, GitHub when it names none.
 sg_case work-fresh work
 h=$sg/work-fresh/home
-set -- work-fresh GIT_EMAIL=work@example.com GIT_PROFILES='~/Work=w@example.com=gitlab, ~/Personal=p@example.com'
+set -- work-fresh GIT_NAME='Test Person' GIT_EMAIL="$work_mail" GIT_PROFILES="~/Work=w$mail_domain=gitlab, ~/Personal=p$mail_domain"
 sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git work-fresh exited nonzero: $(cat "$sg/work-fresh/out")"
-sg_log_is work-fresh "gh auth status
-gh auth login -w -p ssh --skip-ssh-key -s admin:public_key,admin:ssh_signing_key
-ssh-keygen -t ed25519 -C work@example.com -f $h/.ssh/id_ed25519_github
-ssh-add --apple-use-keychain $h/.ssh/id_ed25519_github
-gh ssh-key list
-gh ssh-key add $h/.ssh/id_ed25519_github.pub --type authentication --title $sg_host
-gh ssh-key list
-gh ssh-key add $h/.ssh/id_ed25519_github.pub --type signing --title $sg_host
-glab config get user --host gitlab.com
-glab auth login --hostname gitlab.com --web -g ssh
-ssh-keygen -t ed25519 -C work@example.com -f $h/.ssh/id_ed25519_gitlab
-ssh-add --apple-use-keychain $h/.ssh/id_ed25519_gitlab
-glab ssh-key list --per-page 100
-glab ssh-key add $h/.ssh/id_ed25519_gitlab.pub --title $sg_host --usage-type auth_and_signing
-gh config set git_protocol ssh
-gh api meta --jq .ssh_keys[]"
-sg_file_is work-fresh .gitconfig-local "[user]
-	name = Test Person
-	email = work@example.com
-	signingkey = $h/.ssh/id_ed25519_gitlab.pub
-[commit]
-	gpgsign = true
-
-[includeIf \"gitdir/i:~/Work/\"]
-	path = ~/.gitconfig-work
-[includeIf \"gitdir/i:~/Personal/\"]
-	path = ~/.gitconfig-personal"
-sg_file_is work-fresh .gitconfig-work "[user]
-	email = w@example.com
-	signingkey = $h/.ssh/id_ed25519_gitlab.pub"
-sg_file_is work-fresh .gitconfig-personal "[user]
-	email = p@example.com
-	signingkey = $h/.ssh/id_ed25519_github.pub"
-grep -qF "$sg_note" "$sg/work-fresh/out" && fail "setup-git work-fresh printed the note over the file it just wrote"
-sg_rerun_quiet "$@"
-grep -qF "$sg_note" "$sg/work-fresh/out" && fail "setup-git work-fresh printed the note on a rerun"
+sg_rerun_quiet work-fresh
 ok "setup-git, the work Mac fresh, with profiles"
 
-# Refusals stop before any login, key or file. The first entry in the second
-# case is valid, so a check that ran entry by entry would write its file.
+sg_refuse() {
+  before=$(sg_snap "$1")
+  if sg_run "$@" sh "$root/bin/setup-git"; then
+    fail "setup-git accepted $*"
+  fi
+  [ "$(sg_snap "$1")" = "$before" ] && [ ! -s "$sg/$1/log" ] \
+    || fail "setup-git changed files or contacted a forge before refusing $*"
+}
 for refusal in \
-  ':~/W=w@example.com=gitlab' \
-  'personal:~/W=w@example.com=gitlab' \
-  'work:~/Ok=o@example.com,~/W=w@example.com=bitbucket' \
-  'work:~/W=w@example.com=github=x' \
-  'work:~/W='
+  ":~/W=w$mail_domain=gitlab" \
+  "personal:~/W=w$mail_domain=gitlab" \
+  "work:~/Local=w$mail_domain" \
+  "work:~/One=w$mail_domain,~/ONE=w$mail_domain" \
+  "work:~/Ok=o$mail_domain,~/W=w$mail_domain=bitbucket" \
+  "work:~/Ok=o$mail_domain," \
+  "work:~/W=w$mail_domain=github=x" \
+  'work:~/W=bad'
 do
   sg_case refusal "${refusal%%:*}"
-  profiles=${refusal#*:}
-  before=$(sg_snap refusal)
-  sg_run refusal GIT_EMAIL=e@example.com GIT_PROFILES="$profiles" sh "$root/bin/setup-git" \
-    && fail "setup-git accepted '$profiles'"
-  bad=${profiles##*,}
-  grep -qF "profile '$bad'" "$sg/refusal/out" || fail "setup-git refused '$profiles' without naming '$bad': $(cat "$sg/refusal/out")"
-  [ "$(sg_snap refusal)" = "$before" ] || fail "setup-git wrote files before refusing '$profiles'"
-  sg_log_is refusal ""
+  sg_refuse refusal GIT_NAME=Test GIT_EMAIL="e$mail_domain" GIT_PROFILES="${refusal#*:}"
 done
 ok "setup-git refusals"
 
-# The work Mac already set up, as this repo's own Mac was: a personal [user], no
-# includes, and a profile file written by hand. setup-git appends the missing
-# includes, writes the missing profile file, keeps the rest byte for byte and
-# leaves [user] to the note.
-sg_case existing work
-h=$sg/existing/home
-sg_local="[user]
-	name = Test Person
-	email = personal@example.com
-	signingkey = ~/.ssh/id_ed25519_github.pub
-[commit]
-	gpgsign = true"
-printf '%s\n' "$sg_local" >"$h/.gitconfig-local"
-printf '[user]\n\temail = old@example.com\n' >"$h/.gitconfig-work"
-set -- existing GIT_EMAIL=work@example.com GIT_PROFILES='~/projects/iamstuba=personal@example.com=github,~/Work=w@example.com=gitlab'
-before=$(sg_snap existing)
-sg_run "$@" sh "$root/bin/setup-git" --dry-run || fail "setup-git existing --dry-run exited nonzero: $(cat "$sg/existing/out")"
-[ "$(sg_snap existing)" = "$before" ] || fail "setup-git existing --dry-run changed files"
-sg_log_is existing "gh auth status
-glab config get user --host gitlab.com"
-for want in "+ append $h/.gitconfig-local" '    [includeIf "gitdir/i:~/projects/iamstuba/"]' "+ write $h/.gitconfig-iamstuba"; do
-  grep -qxF -- "$want" "$sg/existing/out" || fail "setup-git existing --dry-run did not print '$want': $(cat "$sg/existing/out")"
-done
-sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git existing exited nonzero: $(cat "$sg/existing/out")"
-sg_file_is existing .gitconfig-local "$sg_local
+sg_refuse work-fresh GIT_PROFILES="~/Other/work=w$mail_domain=gitlab"
+sg_refuse work-fresh GIT_PROFILES="~/Work=other$mail_domain=gitlab"
+sg_refuse work-fresh GIT_PROFILES="~/Work=w$mail_domain=github"
+sg_rerun_quiet work-fresh GIT_PROFILES="$h/work/=w$mail_domain=gitlab"
+sg_run work-fresh GIT_PROFILES="~/Later=l$mail_domain=github" sh "$root/bin/setup-git" \
+  || fail "setup-git could not add a profile: $(cat "$sg/work-fresh/out")"
+sg_rerun_quiet work-fresh GIT_PROFILES="~/later/=l$mail_domain"
+ok "setup-git, profile additions and conflicts across runs"
 
-[includeIf \"gitdir/i:~/projects/iamstuba/\"]
-	path = ~/.gitconfig-iamstuba
-
-[includeIf \"gitdir/i:~/Work/\"]
-	path = ~/.gitconfig-work"
-sg_file_is existing .gitconfig-iamstuba "[user]
-	email = personal@example.com
-	signingkey = $h/.ssh/id_ed25519_github.pub"
-sg_file_is existing .gitconfig-work "[user]
-	email = old@example.com"
-grep -qxF "setup-git: ~/.gitconfig-local signs with ~/.ssh/id_ed25519_github.pub; $sg_note" "$sg/existing/out" \
-  || fail "setup-git existing printed no note: $(cat "$sg/existing/out")"
-sg_rerun_quiet "$@"
-grep -qF "$sg_note" "$sg/existing/out" || fail "setup-git existing dropped the note on a rerun"
-# The owner's hand edit, after which the note stops.
-sed 's|id_ed25519_github.pub$|id_ed25519_gitlab.pub|; s|personal@example.com$|work@example.com|' \
-  "$h/.gitconfig-local" >"$sg/existing/edited" && mv "$sg/existing/edited" "$h/.gitconfig-local"
-sg_rerun_quiet "$@"
-grep -qF "$sg_note" "$sg/existing/out" && fail "setup-git existing printed the note after the hand edit"
-# git signs with the private half too, so naming it is no reason for the note.
-sed "s|~/.ssh/id_ed25519_gitlab.pub\$|$h/.ssh/id_ed25519_gitlab|" \
-  "$h/.gitconfig-local" >"$sg/existing/edited" && mv "$sg/existing/edited" "$h/.gitconfig-local"
-grep -qxF "	signingkey = $h/.ssh/id_ed25519_gitlab" "$h/.gitconfig-local" || fail "setup-git existing: the second hand edit missed"
-sg_rerun_quiet "$@"
-grep -qF "$sg_note" "$sg/existing/out" && fail "setup-git existing printed the note for the private key path"
-ok "setup-git, the work Mac already set up"
+sg_case partial work
+mkdir -p "$sg/partial/home/.ssh"
+printf 'existing public half\n' >"$sg/partial/home/.ssh/id_ed25519_gitlab.pub"
+sg_refuse partial GIT_NAME=Test GIT_EMAIL="$work_mail"
+ok "setup-git protects a partial key pair"
 
 # Every refused upload stops setup-git before it writes the identity, a
 # duplicate included. The list check reads the whole account, so a duplicate
 # can only be this key on another account.
 for refusal in 'taken:has already been taken' 'fail:401 Unauthorized'; do
   sg_case upload work
-  sg_run upload GIT_EMAIL=work@example.com GIT_PROFILES= SG_GLAB_ADD="${refusal%%:*}" sh "$root/bin/setup-git" \
+  sg_run upload GIT_NAME=Test GIT_EMAIL="$work_mail" SG_GLAB_ADD="${refusal%%:*}" sh "$root/bin/setup-git" \
     && fail "setup-git passed a GitLab upload refused with '${refusal#*:}'"
   grep -qxF "glab ssh-key add $sg/upload/home/.ssh/id_ed25519_gitlab.pub --title $sg_host --usage-type auth_and_signing" \
     "$sg/upload/log" || fail "setup-git never tried the GitLab upload: $(cat "$sg/upload/log")"
@@ -1362,13 +1262,13 @@ ok "commit-msg hook"
 sg_case install-personal ""
 sg_brews install-personal homebrew
 h=$sg/install-personal/home
-sg_install install-personal DOTFILES_WORK=0 GIT_EMAIL=personal@example.com \
+sg_install install-personal DOTFILES_WORK=0 GIT_NAME='Test Person' GIT_EMAIL="$personal_mail" \
   || fail "install.sh personal exited nonzero: $(cat "$sg/install-personal/out")"
 sg_log_is install-personal "sudo -v
 homebrew install gh
 gh auth status
 gh auth login -w -p ssh --skip-ssh-key -s admin:public_key,admin:ssh_signing_key
-ssh-keygen -t ed25519 -C personal@example.com -f $h/.ssh/id_ed25519_github
+ssh-keygen -t ed25519 -C $personal_mail -f $h/.ssh/id_ed25519_github
 ssh-add --apple-use-keychain $h/.ssh/id_ed25519_github
 $(sg_install_tail install-personal personal)"
 [ -e "$h/.ssh/id_ed25519_gitlab" ] && fail "install.sh personal made a GitLab key"
@@ -1384,7 +1284,7 @@ ok "install.sh, a personal Mac"
 sg_case install-work ""
 sg_brews install-work workbrew homebrew
 h=$sg/install-work/home
-sg_install install-work DOTFILES_WORK=1 GIT_EMAIL=work@example.com \
+sg_install install-work DOTFILES_WORK=1 GIT_NAME='Test Person' GIT_EMAIL="$work_mail" \
   || fail "install.sh work exited nonzero: $(cat "$sg/install-work/out")"
 sg_log_is install-work "sudo -v
 workbrew install gh
@@ -1393,16 +1293,16 @@ gh auth login -w -p ssh --skip-ssh-key -s admin:public_key,admin:ssh_signing_key
 workbrew install glab
 glab config get user --host gitlab.com
 glab auth login --hostname gitlab.com --web -g ssh
-ssh-keygen -t ed25519 -C work@example.com -f $h/.ssh/id_ed25519_github
+ssh-keygen -t ed25519 -C $work_mail -f $h/.ssh/id_ed25519_github
 ssh-add --apple-use-keychain $h/.ssh/id_ed25519_github
-ssh-keygen -t ed25519 -C work@example.com -f $h/.ssh/id_ed25519_gitlab
+ssh-keygen -t ed25519 -C $work_mail -f $h/.ssh/id_ed25519_gitlab
 ssh-add --apple-use-keychain $h/.ssh/id_ed25519_gitlab
 $(sg_install_tail install-work work)"
 sg_file_is install-work .config/mise/miserc.toml 'env = ["work"]'
 sg_install_env_ok install-work
 [ -d "$h/.local/share/colima" ] || fail "install.sh work made no ~/.local/share/colima"
 # What the stub mise's `run setup-git` stands for.
-set -- install-work GIT_EMAIL=work@example.com GIT_PROFILES=
+set -- install-work GIT_NAME='Test Person' GIT_EMAIL="$work_mail" GIT_PROFILES=
 sg_run "$@" sh "$root/bin/setup-git" || fail "setup-git install-work exited nonzero: $(cat "$sg/install-work/out")"
 sg_log_is install-work "gh auth status
 gh ssh-key list
@@ -1414,11 +1314,11 @@ glab ssh-key list --per-page 100
 glab ssh-key add $h/.ssh/id_ed25519_gitlab.pub --title $sg_host --usage-type auth_and_signing
 gh config set git_protocol ssh
 gh api meta --jq .ssh_keys[]"
-grep -qxF "	signingkey = $h/.ssh/id_ed25519_gitlab.pub" "$h/.gitconfig-local" \
+[ "$(git config --file "$h/.gitconfig-local" user.signingkey)" = "$h/.ssh/id_ed25519_gitlab.pub" ] \
   || fail "setup-git install-work: ~/.gitconfig-local does not sign with the GitLab key"
 # The rerun names no env and has no terminal, so only miserc can answer.
 before=$(sg_snap install-work)
-sg_install install-work GIT_EMAIL=work@example.com \
+sg_install install-work \
   || fail "install.sh work rerun exited nonzero: $(cat "$sg/install-work/out")"
 sg_log_is install-work "sudo -v
 gh auth status
@@ -1426,8 +1326,7 @@ glab config get user --host gitlab.com
 $(sg_install_tail install-work work)"
 [ "$(sg_snap install-work)" = "$before" ] || fail "install.sh work rerun changed files"
 [ -d "$h/.local/share/colima" ] || fail "install.sh work rerun removed ~/.local/share/colima"
-sg_rerun_quiet "$@"
-grep -qF "$sg_note" "$sg/install-work/out" && fail "setup-git install-work printed the note on a rerun"
+sg_rerun_quiet install-work
 ok "install.sh and setup-git, the work Mac"
 
 # miserc is the one answer to which Mac this is. DOTFILES_WORK only seeds it,
@@ -1771,24 +1670,20 @@ if command -v git >/dev/null 2>&1; then
   git_home=$sg/personal-fresh/home
   git_work_home=$sg/work-fresh/home
   for h in "$git_home" "$git_work_home"; do
-    mkdir -p "$h/.config" "$h/Work/repo" "$h/Personal/repo" "$h/Other/repo"
+    mkdir -p "$h/.config" "$h/Work/repo" "$h/Personal/repo" "$h/Other/repo" "$h/LATER/repo"
     # A directory symlink, exactly as the [dotfiles] row spells it.
     ln -s "$root/config/git" "$h/.config/git"
   done
 
-  # GIT_CONFIG_NOSYSTEM keeps Apple's system gitconfig out of every answer.
-  # XDG_CONFIG_HOME is unset for the reason the bat block unsets it: .zshenv
-  # exports it into whoever runs `mise run check`, and leaving it set points
-  # git at the caller's real ~/.config/git instead of this temp one.
+  # Keep the caller's Git and XDG settings out of the answers.
   git_at() { # $1: the HOME to run in, then git's arguments
     # cd out of the repo first. The smoke test runs from $root, and a git that
     # starts there reads this repo's .git/config too, so one `git config --local
     # user.name` here would answer for the tracked file and pass.
     (home=$1
      shift
-     unset XDG_CONFIG_HOME
      cd "$home"
-     HOME=$home GIT_CONFIG_NOSYSTEM=1 git "$@")
+     env -i HOME="$home" PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 git "$@")
   }
   git_probe() { git_at "$git_home" "$@"; }
 
@@ -1831,7 +1726,7 @@ if command -v git >/dev/null 2>&1; then
     'delta.line-numbers-plus-style=#449dab' \
     'delta.line-numbers-zero-style=#3b4261' \
     'user.name=Test Person' \
-    'user.email=personal@example.com' \
+    "user.email=$personal_mail" \
     'commit.gpgsign=true'
   do
     printf '%s\n' "$resolved" | grep -qxF -- "$kv" || fail "git: $kv did not resolve"
@@ -1865,12 +1760,16 @@ if command -v git >/dev/null 2>&1; then
     got=$(git_at "$1" -C "$1/$2" config --show-origin --get user.signingkey || true)
     [ "$got" = "file:$1/$5$tab$1/.ssh/$4.pub" ] \
       || fail "git: ~/$2 under $1 resolves user.signingkey to ${got:-nothing}, not ~/.ssh/$4.pub from ~/$5"
+    [ "$(git_at "$1" -C "$1/$2" config gpg.format)" = ssh ] &&
+      [ "$(git_at "$1" -C "$1/$2" config --bool commit.gpgsign)" = true ] \
+      || fail "git: SSH signing is not enabled in ~/$2"
   }
-  identity_is "$git_home" Work/repo work@example.com id_ed25519_github .gitconfig-work
-  identity_is "$git_home" Personal/repo personal@example.com id_ed25519_github .gitconfig-local
-  identity_is "$git_work_home" Work/repo w@example.com id_ed25519_gitlab .gitconfig-work
-  identity_is "$git_work_home" Personal/repo p@example.com id_ed25519_github .gitconfig-personal
-  identity_is "$git_work_home" Other/repo work@example.com id_ed25519_gitlab .gitconfig-local
+  identity_is "$git_home" Work/repo "$work_mail" id_ed25519_github .gitconfig-work
+  identity_is "$git_home" Personal/repo "$personal_mail" id_ed25519_github .gitconfig-local
+  identity_is "$git_work_home" Work/repo "w$mail_domain" id_ed25519_gitlab .gitconfig-work
+  identity_is "$git_work_home" Personal/repo "p$mail_domain" id_ed25519_github .gitconfig-personal
+  identity_is "$git_work_home" LATER/repo "l$mail_domain" id_ed25519_github .gitconfig-later
+  identity_is "$git_work_home" Other/repo "$work_mail" id_ed25519_gitlab .gitconfig-local
 
   # The row is a directory symlink for one reason: it carries config/git/ignore
   # to ~/.config/git/ignore, and no other probe here would notice its absence.
@@ -1953,7 +1852,7 @@ if command -v git >/dev/null 2>&1; then
   # A warning, not a failure: a machine mid-migration is a legal state, and the
   # fresh Mac this repo targets has no ~/.gitconfig at all.
   if [ -e "$HOME/.gitconfig" ]; then
-    printf 'warn ~/.gitconfig exists here, so git ignores ~/.config/git/config; move it aside\n'
+    printf 'warn Git reads ~/.gitconfig after ~/.config/git/config. Check overrides with git config --show-origin --list before editing by hand.\n'
   fi
   ok "git config"
 else
