@@ -8,7 +8,7 @@ min_version = "2026.8.15"  # last release that changed the dotfiles semantics we
 
 # ---------------------------------------------------------------- dotfiles --
 # Enumerated, never a wildcard: mise rejects a wildcard plus a specific entry
-# under it. Directory symlinks only for zsh, git, nvim, sketchybar, karabiner;
+# under it. Directory symlinks only for zsh, git, sketchybar, karabiner;
 # file-level elsewhere so runtime state stays out of the repo. Each area adds
 # its lines when the sources exist.
 
@@ -24,18 +24,13 @@ min_version = "2026.8.15"  # last release that changed the dotfiles semantics we
 "~/.config/zsh" = "config/zsh"
 "~/.config/starship.toml" = "config/starship.toml"
 "~/.config/ripgrep/config" = "config/ripgrep/config"
-"~/.config/btop/btop.conf" = "config/btop/btop.conf"
-"~/.config/btop/themes/tokyonight_night.theme" = "config/btop/themes/tokyonight_night.theme"
 "~/.config/eza/theme.yml" = "config/eza/theme.yml"
-"~/.config/yazi/theme.toml" = "config/yazi/theme.toml"
 "~/.config/tuicr/config.toml" = "config/tuicr/config.toml"
 "~/.config/bat/themes/tokyonight_night.tmTheme" = "config/bat/themes/tokyonight_night.tmTheme"
 
 # git. A directory symlink, so config/git/ignore comes along as ~/.config/git/ignore.
 # Identity stays untracked: config/git/config ends by including ~/.gitconfig-local.
 "~/.config/git" = "config/git"
-
-"~/.config/lazygit/config.yml" = "config/lazygit/config.yml"  # file-level: state.yml lives beside it
 
 # File links keep Cursor state and the Colima VM disk outside the clone.
 "~/.local/share/colima/_templates/default.yaml" = "home/.local/share/colima/_templates/default.yaml"

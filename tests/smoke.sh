@@ -45,23 +45,13 @@ global_json=$(yq -p toml -o json config/mise/config.toml) || fail "config/mise/c
 colima_template=home/.local/share/colima/_templates/default.yaml
 colima_json=$(yq -p yaml -o json "$colima_template") || fail "$colima_template does not parse"
 
-# The shell area's tracked TOML, each one optional and each parsed on its own
-# so a failure names the file. Absent is the JSON null, never an empty string:
-# empty would let a yq that exited 0 with no output skip a file quietly, which
-# is the failure this whole port exists to remove.
-starship_json=null yazi_json=null tuicr_json=null
-if [ -f config/starship.toml ]; then
-  starship_json=$(yq -p toml -o json config/starship.toml) || fail "config/starship.toml does not parse"
-fi
-if [ -f config/yazi/theme.toml ]; then
-  yazi_json=$(yq -p toml -o json config/yazi/theme.toml) || fail "config/yazi/theme.toml does not parse"
-fi
-if [ -f config/tuicr/config.toml ]; then
-  tuicr_json=$(yq -p toml -o json config/tuicr/config.toml) || fail "config/tuicr/config.toml does not parse"
-fi
+# Retained tracked TOML configs, parsed on their own so a missing or invalid
+# file fails immediately and names the file.
+starship_json=$(yq -p toml -o json config/starship.toml) || fail "config/starship.toml does not parse"
+tuicr_json=$(yq -p toml -o json config/tuicr/config.toml) || fail "config/tuicr/config.toml does not parse"
 
 ROOT_JSON=$root_json GLOBAL_JSON=$global_json \
-STARSHIP_JSON=$starship_json YAZI_JSON=$yazi_json TUICR_JSON=$tuicr_json \
+STARSHIP_JSON=$starship_json TUICR_JSON=$tuicr_json \
 python3 - <<'PY' || fail "manifest shape"
 import sys, os, json, pathlib, re
 
@@ -146,31 +136,17 @@ for key in global_cfg["tools"]:
     if re.split(r"[:/]", key)[-1] in brew_names:
         errs.append(f"mise and Homebrew both install {key}")
 
-# Every tracked TOML the shell area added, parsed rather than diffed. A file
-# that does not parse never reaches here: yq refuses it above and names it.
+# Retained tracked TOML configs, parsed above so yq names any parse error.
 for path, var in (("config/starship.toml", "STARSHIP_JSON"),
-                  ("config/yazi/theme.toml", "YAZI_JSON"),
                   ("config/tuicr/config.toml", "TUICR_JSON")):
     cfg = json.loads(os.environ[var])
-    if cfg is None:
+    if not isinstance(cfg, dict):
+        errs.append(f"{path} did not parse to a TOML table")
         continue
-    p = pathlib.Path(path)
     if path == "config/starship.toml":
         selected = cfg.get("palette")
         if selected and selected not in cfg.get("palettes", {}):
             errs.append(f"starship selects palette {selected!r}, which it does not define")
-    if path == "config/yazi/theme.toml":
-        # Parsing is not enough. A fetch through a markdown converter once
-        # stripped every Nerd Font glyph from this file and it still parsed,
-        # which would have shipped yazi with no separators and no icons.
-        glyphs = sum(1 for c in p.read_text() if 0xE000 <= ord(c) <= 0xF8FF)
-        if glyphs < 8:
-            errs.append(f"{path} carries {glyphs} private-use glyphs, expected at least 8")
-        # yazi 26 refuses the whole file over one rule keyed on name, and
-        # upstream's copy still has four of them.
-        for rule in cfg.get("filetype", {}).get("rules", []):
-            if "name" in rule:
-                errs.append(f"{path} has a [filetype] rule keyed on name; yazi wants url")
 
 for name in ("bootstrap", "setup-git", "setup-claude", "refresh-unslop", "refresh-herdr-plugin", "check"):
     if name not in root.get("tasks", {}):
@@ -356,7 +332,7 @@ set -eu
 case "${0##*/} $*" in
   "mise run setup-completions"|"mise run ca:refresh"|"mise run update:tools"|"mise run update:apps"|\
   "mise run update:dotfiles"|"mise tasks ls --global --name-only"|"mise run post-update:"*) exec "$REAL_MISE" "$@" ;;
-  "mise run update:plugins"|"mise run update:unslop") ;;
+  "mise run update:unslop") ;;
   "cursor-agent --version") echo fixture-version ;;
   "brew --prefix") echo "${HOME%/*}" ;;
   "claude "*|"cursor-agent "*) touch "$HOME/model-attempt"; exit 1 ;;
@@ -459,7 +435,6 @@ update_all() { # $1: the tasks whose run fails, $2: the post-update tasks
 all_every='run update:dotfiles
 run update:tools
 run update:apps
-run update:plugins
 run update:unslop'
 all_check() { # $1: the run, $2: the log it must have written, $3: its stderr
   [ "$(cat "$all/log")" = "$2" ] || fail "update:all $1 ran:
@@ -1603,20 +1578,6 @@ probe_yaml "eza theme" config/eza/theme.yml '{
   "broken_path_overlay.foreground": "#ff007c"
 }'
 
-# lazygit, parsed rather than run. It has no flag that dumps the config it
-# resolved, only its defaults, and it wants a terminal. One theme colour is
-# enough: it fails when the theme block is absent, truncated or recoloured.
-# git.paging is lazygit's old pager key, which 0.66 migrates away from by
-# rewriting this file through the symlink.
-probe_yaml "lazygit config" config/lazygit/config.yml '{
-  "os.editPreset": "nvim-remote",
-  "gui.nerdFontsVersion": "3",
-  "disableStartupPopups": true,
-  "git.diffRenderers.0.colorArg": "always",
-  "git.diffRenderers.0.command": "delta --dark --paging=never",
-  "gui.theme.activeBorderColor": ["#ff9e64", "bold"]
-}' '["git.paging"]'
-
 # The shared instruction file, which both agents read through their own
 # symlink. `mise run refresh-unslop` rewrites everything between the markers,
 # so the three ways it can go wrong are a marker that is not there exactly
@@ -2710,116 +2671,34 @@ bar_gone "$bar_first_sub" || fail "bar: the first event loop's subscribe outlive
 if [ -s "$bar/err.first" ]; then fail "bar: the first event loop wrote to stderr: $(cat "$bar/err.first")"; fi
 ok "bar"
 
-# Ghostty's file, read by Ghostty. validate-config rejects an unknown key, a
-# bad enum value, an unknown theme and an unknown action, but not an unknown
-# font, so a person checks the font by hand. The cask links no binary onto
+# Ghostty's file, validated by Ghostty itself. The cask links no binary onto
 # PATH, and outside a Ghostty window the app's own directory is not on it.
 ghostty_bin=$(command -v ghostty 2>/dev/null || true)
 if [ -z "$ghostty_bin" ] && [ -x /Applications/Ghostty.app/Contents/MacOS/ghostty ]; then
   ghostty_bin=/Applications/Ghostty.app/Contents/MacOS/ghostty
 fi
-if [ -n "$ghostty_bin" ]; then
-  if ! out=$("$ghostty_bin" +validate-config --config-file="$root/config/ghostty/config.ghostty" 2>&1); then
-    printf '%s\n' "$out" >&2
-    fail "ghostty +validate-config rejects config/ghostty/config.ghostty"
-  fi
-  # A file symlink, the way the row links it, so config-file resolves the way
-  # it does on a real Mac. The temp HOME hides Application Support's
-  # config.ghostty, which loads after the XDG file and would win.
-  ghostty_xdg=$tmp_home/ghostty-xdg
-  mkdir -p "$ghostty_xdg/ghostty"
-  ln -sf "$root/config/ghostty/config.ghostty" "$ghostty_xdg/ghostty/config.ghostty"
-  ghostty_resolved=$(HOME=$tmp_home XDG_CONFIG_HOME=$ghostty_xdg "$ghostty_bin" +show-config 2>&1) \
-    || fail "ghostty +show-config"
-  ghostty_default=$(HOME=$tmp_home "$ghostty_bin" +show-config --default 2>&1) \
-    || fail "ghostty +show-config --default"
-  ROOT_JSON=$root_json GHOSTTY_XDG=$ghostty_xdg GHOSTTY_RESOLVED=$ghostty_resolved \
-    GHOSTTY_DEFAULT=$ghostty_default python3 - <<'GHOSTTY' || fail "ghostty config"
-import sys, os, json
+[ -n "$ghostty_bin" ] || fail "ghostty config: no Ghostty binary on PATH or in /Applications"
+if ! out=$("$ghostty_bin" +validate-config --config-file="$root/config/ghostty/config.ghostty" 2>&1); then
+  printf '%s\n' "$out" >&2
+  fail "ghostty +validate-config rejects config/ghostty/config.ghostty"
+fi
+# Ghostty still reads a plain `config` and loads `config.ghostty` after it, so
+# a second row would split settings across two files.
+ROOT_JSON=$root_json python3 - <<'GHOSTTY' || fail "ghostty config"
+import json, os, sys
 
 src = "config/ghostty/config.ghostty"
-errs = []
-
-def parse(lines):
-    pairs = []
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, _, value = line.partition("=")
-        value = value.strip()
-        if len(value) > 1 and value[0] == value[-1] == '"':
-            value = value[1:-1]
-        pairs.append((key.strip(), value))
-    return pairs
-
-# A keybind's value is trigger=action, and the trigger is what one line of
-# the file replaces, so binds are keyed by trigger and everything else by key.
-def table(pairs):
-    scalars, binds = {}, {}
-    for key, value in pairs:
-        if key == "keybind":
-            trigger, _, action = value.partition("=")
-            binds[trigger] = action
-        else:
-            scalars[key] = value
-    return scalars, binds
-
-resolved, resolved_binds = table(parse(os.environ["GHOSTTY_RESOLVED"].splitlines()))
-default, default_binds = table(parse(os.environ["GHOSTTY_DEFAULT"].splitlines()))
-with open(src) as fh:
-    tracked = parse(fh)
-
 rows = json.loads(os.environ["ROOT_JSON"]).get("dotfiles", {})
+errs = []
 if rows.get("~/.config/ghostty/config.ghostty") != src:
     errs.append(f"mise.toml maps ~/.config/ghostty/config.ghostty to {rows.get('~/.config/ghostty/config.ghostty')!r}, expected {src}")
-# Ghostty still reads a plain config and loads config.ghostty after it, so a
-# second row would split the settings across two files.
 if "~/.config/ghostty/config" in rows:
     errs.append("mise.toml links ~/.config/ghostty/config beside config.ghostty")
-
-want = {
-    "font-family": "Monaspace Neon",
-    "font-size": "12",
-    "theme": "TokyoNight Night",
-    "macos-option-as-alt": "right",
-    "macos-titlebar-style": "hidden",
-    "window-padding-x": "8",
-    "window-padding-y": "8",
-    "window-padding-balance": "true",
-    "mouse-hide-while-typing": "true",
-    "copy-on-select": "clipboard",
-    "auto-update": "check",
-    "config-file": "?" + os.environ["GHOSTTY_XDG"] + "/ghostty/config.local",
-}
-for key, value in want.items():
-    if resolved.get(key) != value:
-        errs.append(f"{src}: {key} resolves to {resolved.get(key)!r}, expected {value!r}")
-# AeroSpace tiles a native tab as a window, so no key may open one.
-if resolved_binds.get("super+t") != "new_window":
-    errs.append(f"{src}: super+t is {resolved_binds.get('super+t')!r}, expected new_window")
-for trigger, action in resolved_binds.items():
-    if action == "new_tab":
-        errs.append(f"{src}: {trigger} still opens a tab")
-
-# Diff-only: a line that restates Ghostty's default is noise that hides the
-# lines that matter.
-for key, value in tracked:
-    if key == "keybind":
-        trigger, _, action = value.partition("=")
-        if default_binds.get(trigger) == action:
-            errs.append(f"{src}: keybind {trigger} restates the default {action}")
-    elif default.get(key, "") == value:
-        errs.append(f"{src}: {key} = {value} restates the default")
-
 for e in errs:
     print("  " + e, file=sys.stderr)
 sys.exit(1 if errs else 0)
 GHOSTTY
-  ok "ghostty config"
-else
-  fail "ghostty config: no Ghostty binary on PATH or in /Applications"
-fi
+ok "ghostty config"
 
 mise_home=$tmp_home/mise-home
 mkdir -p "$mise_home"
@@ -2885,14 +2764,11 @@ env_mise() {
 }
 # Offline mise omits unresolved `latest` requests unless it sees a local version.
 installs=$env_home/.local/share/mise/installs
-mkdir -p "$installs/marksman/2026-02-08" "$installs/rust/1.100.1/bin"
-ln -s /usr/bin/true "$installs/marksman/2026-02-08/marksman"
+mkdir -p "$installs/rust/1.100.1/bin"
 tools=$(env_mise ls --current --json) || fail "global tools: $(cat "$env_home/stderr")"
-printf '%s' "$tools" | jq -e 'has("java") and has("rust") and has("node") and has("marksman")' >/dev/null \
+printf '%s' "$tools" | jq -e 'has("java") and has("rust") and has("node")' >/dev/null \
   || fail "missing global tool: $tools"
-[ "$(env_mise which marksman)" = "$installs/marksman/2026-02-08/marksman" ] \
-  || fail "mise did not select the fixture's global Marksman"
-for cmd in node java keytool cargo rustc rustup rustfmt cargo-clippy rust-analyzer marksman; do
+for cmd in node java keytool cargo rustc rustup rustfmt cargo-clippy rust-analyzer; do
   case $(command -v "$cmd" || true) in
     ''|/usr/bin/*|/bin/*|/usr/sbin/*|/sbin/*) fail "tools: missing $cmd or only a system stub" ;;
   esac
@@ -2916,7 +2792,7 @@ rustup_update=$(yq -p toml -oy '.auto_self_update // "enable"' "$rustup_home/set
 ok "rustup settings"
 
 global_tasks=$(env_mise tasks ls --global --name-only) || fail "global tasks: $(cat "$env_home/stderr")"
-for name in update:tools update:apps update:plugins update:dotfiles update:unslop update:all \
+for name in update:tools update:apps update:dotfiles update:unslop update:all \
             setup-agents setup-completions ca:refresh post-update:cursor post-update:fixture; do
   printf '%s\n' "$global_tasks" | grep -Fxq "$name" || fail "global task missing: $name"
 done

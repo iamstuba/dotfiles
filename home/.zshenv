@@ -3,8 +3,8 @@
 # options live in `.zshrc`.
 
 export XDG_CONFIG_HOME="$HOME/.config"
-# Moves .zshrc into config/zsh, and is what makes lazygit and glow read
-# ~/.config on macOS instead of inventing their own paths.
+# Moves `.zshrc` into `config/zsh`, and makes `glow` read `~/.config` on
+# macOS instead of inventing its own path.
 export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 # Terminal.app, used only during bootstrap, writes session files under ZDOTDIR,
 # which is the repo, and its path cannot be redirected the way HISTFILE can.

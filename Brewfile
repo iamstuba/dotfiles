@@ -9,7 +9,6 @@ tap "nikitabobko/tap"
 
 brew "bash"                             # bar plugins need bash 4+
 brew "eza"                              # aqua entry is Linux-only
-brew "btop"                             # aqua entry is Linux-only
 brew "zsh-autosuggestions"
 brew "zsh-syntax-highlighting"
 brew "fzf-tab"
@@ -22,26 +21,18 @@ brew "zoxide"
 brew "bat"
 brew "jq"
 brew "yq"
-brew "yazi"
 brew "starship"
 brew "glow"
 brew "shellcheck"
 brew "tuicr"
 brew "git-delta"
-brew "lazygit"
 brew "gh"                               # install.sh installs it first, for the GitHub login
 brew "herdr"
 
-# Neovim and its language servers. marksman stays on mise. The npm servers
-# pull in Homebrew's node, which mise's node stays ahead of on PATH.
-# TypeScript, Oxlint and oxfmt are not here: each repo pins its own, and a
-# global one on PATH runs instead wherever the command is typed bare.
+# Plain Neovim for `vim`, `EDITOR`, `GIT_EDITOR`, Ctrl+G and tuicr.
+# Each repo pins its own TypeScript, Oxlint and oxfmt; a global install on
+# `PATH` would shadow the repo pin when invoked bare.
 brew "neovim"
-brew "stylua"
-brew "lua-language-server"
-brew "vscode-langservers-extracted"
-brew "yaml-language-server"
-brew "bash-language-server"
 
 # Source builds, no bottles, so these two are the slow part of a fresh Mac.
 brew "FelixKratz/formulae/sketchybar"

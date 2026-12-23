@@ -21,9 +21,6 @@ system_packages.sudo = false
 # The `Brewfile` installs the other CLI tools, gh, Neovim and Claude Code.
 node = "lts"        # stays first, so an npm: tool added later runs on it
 
-# Homebrew deprecated Marksman.
-marksman = "latest"
-
 # Temurin is the JDK the work repos' images and CI build on. The [hooks]
 # postinstall below imports the keychain's CAs into every JDK mise installs.
 java = "temurin-25"
@@ -173,10 +170,6 @@ run = """
   exit "$failed"
 """
 
-[tasks."update:plugins"]
-description = "Update Neovim plugins and write the lockfile."
-run = 'nvim --headless "+lua vim.pack.update(nil, { force = true })" +qa'
-
 [tasks."update:dotfiles"]
 description = "Fast-forward this repository when it is on main."
 run = """
@@ -205,15 +198,15 @@ description = "Everything, in order, past any failure but update:dotfiles."
 # A loop, not a run array or depends. A run array stops at the first failed
 # task, and depends may run in parallel. One failed upgrade, such as a cask
 # that wants sudo, must not cost the tasks after it their run.
-# update:dotfiles is the exception: update:plugins and update:unslop write
-# tracked files, so they must not write onto a stale checkout.
+# `update:dotfiles` is the exception because `update:unslop` writes a tracked
+# file and must not write onto a stale checkout.
 # A post-update:* task, which another repo can add in ~/.config/mise/conf.d,
 # runs last and counts as a failure like the rest.
 run = """
   mise run update:dotfiles || { echo "update:all: update:dotfiles failed; ran nothing else" >&2; exit 1; }
   failed=""
   post=$(mise tasks ls --global --name-only | grep '^post-update:' || true)
-  for task in update:tools update:apps update:plugins update:unslop $post; do
+  for task in update:tools update:apps update:unslop $post; do
     mise run "$task" || failed="$failed $task"
   done
   if [ -n "$failed" ]; then
