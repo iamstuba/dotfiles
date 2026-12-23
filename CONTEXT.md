@@ -72,14 +72,6 @@ _Avoid_: space, desktop, screen
 The macOS keyboard layout every Mac types with. Stock Finnish, picked in Setup Assistant. Left Option types characters and right Option is the terminal's Alt.
 _Avoid_: keyboard layout, keymap
 
-**Base**:
-The upstream Neovim starting config copied into the repo once and owned from then on. Never pulled again.
-_Avoid_: distro, distribution, framework
-
-**Git TUI**:
-The full-screen git client used for staging, branching and history. lazygit. Not where diffs get read for review.
-_Avoid_: TUI, porcelain, git client
-
 **Review TUI**:
 The full-screen client for reading a diff or a pull request. tuicr. Owns no git state.
 _Avoid_: TUI, diff viewer, code review tool

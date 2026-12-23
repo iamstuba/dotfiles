@@ -107,14 +107,13 @@ and `bin/brew-packages upgrade --dry-run`. If a project defines its own
 1. `update:dotfiles` fast-forwards this repo on `main`.
 2. `update:tools` updates mise, refreshes its zsh completion, upgrades global tools, lists outdated herdr integrations and runs `ca:refresh`.
 3. `update:apps` upgrades packages in `Brewfile` and other installed Homebrew packages, including hand installs.
-4. `update:plugins` updates Neovim plugins.
-5. `update:unslop` refreshes the shared writing rules and prints the diff.
-6. Every global `post-update:*` task runs, including tasks in `~/.config/mise/conf.d`.
+4. `update:unslop` refreshes the shared writing rules and prints the diff.
+5. Every global `post-update:*` task runs, including tasks in `~/.config/mise/conf.d`.
 
 A failed task doesn't stop the ones after it. `update:all` runs them all, then
 exits non-zero and names each task that failed. A failed `update:dotfiles` is
-the exception and stops it at once, because `update:plugins` and
-`update:unslop` write tracked files and must not write onto a stale checkout.
+the exception and stops it at once, because `update:unslop` writes a tracked
+file and must not write onto a stale checkout.
 
 Routine updates leave project pins and lockfiles alone. Run `mise upgrade`
 in a project to upgrade its tools. A pull changes files behind existing

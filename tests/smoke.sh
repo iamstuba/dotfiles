@@ -1510,11 +1510,10 @@ probe_yaml "eza theme" config/eza/theme.yml '{
 # once, a block carrying no rules, and a fetch that took the user's own rules
 # down with it. The last one is why this probe reads above the first marker.
 #
-# Counting the rules rather than asking whether the block is empty is the same
-# lesson the yazi theme taught: a fetch through a markdown converter stripped
-# every glyph from that file and it still parsed. Upstream calls its rule
-# numbers stable ids and leaves a gap when it drops one, so the count only ever
-# grows and a floor cannot go red on an honest upstream change.
+# Counting the rules catches a mangled fetch that still leaves non-empty text
+# between the markers. Upstream calls its rule numbers stable ids and leaves a
+# gap when it drops one, so the count only ever grows and a floor cannot go red
+# on an honest upstream change.
 #
 # A missing file never reaches here: the manifest section above fails on any
 # [dotfiles] row whose source does not exist.
