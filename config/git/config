@@ -6,16 +6,6 @@
 # Git reads `~/.config/git/config` first. A later value in `~/.gitconfig`
 # can override a single value here, including the signing key.
 
-[alias]
-	# A gitconfig alias is a pipeline worth calling as `git <word>`. Plain git
-	# invocations stay shell aliases in config/zsh/aliases.zsh.
-	gone = "!git branch -vv | awk '/: gone]/ {print $1}' | xargs -r git branch -d"
-	# browse and churn from nicknisi/dotfiles at 5387d98, bodies verbatim.
-	browse = "!gh repo view --web"
-	# churn was written by Corey Haines and scriptified by Gary Bernhardt.
-	# Takes a range: git churn --since='1 month ago'
-	churn = "!f() { git log --all -M -C --name-only --format='format:' \"$@\" | sort | grep -v '^$' | uniq -c | sort | awk 'BEGIN {print \"count\tfile\"} {print $1 \"\t\" $2}' | sort -g; }; f"
-
 [branch]
 	sort = -committerdate
 

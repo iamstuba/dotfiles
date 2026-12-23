@@ -14,14 +14,3 @@ if (( $+functions[compdef] )); then
   compdef _c c
   compdef _h h
 fi
-
-# Bare `g` is the command run most often; anything else is git with arguments.
-g() {
-  if (( $# > 0 )); then
-    git "$@"
-  else
-    git status
-  fi
-}
-
-md() { mkdir -p "$1" && cd "$1" }

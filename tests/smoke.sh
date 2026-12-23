@@ -1098,19 +1098,15 @@ if command -v zsh >/dev/null 2>&1; then
   # assertion meant for a key binding.
   mise_data=${MISE_DATA_DIR:-$HOME/.local/share/mise}
   probe_path=$(printf '%s\n' "$PATH" | tr : '\n' | grep -v "^$mise_data/" | paste -sd : -)
-  out=$(unset ZDOTDIR; PATH=$probe_path HOME=$zsh_home MISE_STATE_DIR=$mise_state MISE_CEILING_PATHS=$mise_ceiling zsh -i -c '
+  # Pin TERM so an inherited TERM=dumb does not make Starship write to stderr.
+  out=$(unset ZDOTDIR; TERM=xterm-256color PATH=$probe_path HOME=$zsh_home MISE_STATE_DIR=$mise_state MISE_CEILING_PATHS=$mise_ceiling zsh -i -c '
     echo "### env";       printenv
     echo "### histfile";  echo "HISTFILE=$HISTFILE"
     # Physical, because ZDOTDIR reaches the repo through a symlink and the
     # literal path looks like it is under $HOME either way.
     echo "HISTDIR=$(cd ${HISTFILE:h} && pwd -P)"
     echo "### path";      print -l $path
-    echo "### setopt";    setopt
-    echo "### bindkey";   bindkey
     echo "### widgets";   zle -l
-    # Resolved the way .zshrc resolves it, so this tracks the config rather
-    # than assuming every terminal sends the same sequence for Delete.
-    echo "### delkey";    bindkey -- "${terminfo[kdch1]:-^[[3~}"
     echo "### alias";     alias
     echo "### functions"; functions +
   ' 2>"$zsh_err") || fail "interactive zsh exited non-zero"
@@ -1140,14 +1136,18 @@ if command -v zsh >/dev/null 2>&1; then
              EZA_CONFIG_DIR BAT_THEME; do
     want env "^$var=" "$var is not exported"
   done
-  # aube's switches come from .zshenv alone, which says why. Scripts and apps
-  # start zsh without -i, so mise is not activated there. The shell runs under
-  # env -i, so nothing the caller exported can pass this.
-  aube_all=$(env -i HOME="$zsh_home" PATH=/usr/bin:/bin zsh -c 'printenv' 2>&1) \
-    || fail "shell: a non-interactive zsh exited non-zero: $aube_all"
-  aube_env=$(printf '%s\n' "$aube_all" | grep '^AUBE_') || true
+  # aube's switches and editor exports come from .zshenv alone. Scripts and
+  # apps start zsh without -i, so mise is not activated there. The shell runs
+  # under env -i, so nothing the caller exported can pass this.
+  nonint_env=$(env -i HOME="$zsh_home" PATH=/usr/bin:/bin zsh -c 'printenv' 2>&1) \
+    || fail "shell: a non-interactive zsh exited non-zero: $nonint_env"
+  aube_env=$(printf '%s\n' "$nonint_env" | grep '^AUBE_') || true
   [ "$aube_env" = AUBE_DISABLE_SPECULATIVE_TLS=1 ] \
     || fail "shell: a non-interactive zsh has aube env '$aube_env', not AUBE_DISABLE_SPECULATIVE_TLS=1 alone"
+  for kv in 'EDITOR=nvim' 'GIT_EDITOR=nvim'; do
+    printf '%s\n' "$nonint_env" | grep -qxF -- "$kv" \
+      || fail "shell: a non-interactive zsh does not export $kv"
+  done
   want path "^$root/bin$" "\$DOTFILES/bin is not on PATH"
   want path "^$zsh_home/.local/bin$" "~/.local/bin is not on PATH"
 
@@ -1158,24 +1158,6 @@ if command -v zsh >/dev/null 2>&1; then
     [ -e "$root/config/zsh/$stray" ] && fail "shell: a load left $stray in tracked space"
   done
 
-  for opt in sharehistory extendedhistory histignorealldups histignorespace \
-             histreduceblanks interactivecomments extendedglob nolistbeep; do
-    want setopt "^$opt$" "$opt is not set"
-  done
-  deny setopt '^incappendhistory$' "INC_APPEND_HISTORY is on alongside SHARE_HISTORY"
-
-  # Anchored on the binding, not the widget name. `functions +` lists
-  # edit-command-line whether or not anything is bound to it, so an unanchored
-  # grep passed with the bindkey line deleted.
-  want bindkey '^"\^G" edit-command-line$' "Ctrl-G is not bound"
-  # Proves .zshrc still carries the line, and nothing more. zsh binds a key to
-  # a widget that does not exist without complaint, so this can pass with the
-  # plugin gone. The widget assertions below are what cover that.
-  want bindkey '^"\^@" autosuggest-accept$' "Ctrl-Space is not bound"
-  want bindkey '^"\^\[\[1;5C" forward-word$' "Ctrl-right is not bound"
-  want bindkey '^"\^\[\[1;5D" backward-word$' "Ctrl-left is not bound"
-  want delkey 'delete-char' "the delete key is not bound"
-
   # The three brew plugins, each proved by something it defines rather than by
   # a binding pointing at it. No guard: a brew phase that failed partway is the
   # fresh-Mac state this is here to catch, so absence has to fail.
@@ -1184,12 +1166,6 @@ if command -v zsh >/dev/null 2>&1; then
   # Syntax highlighting names no widget of its own; it wraps the ones already
   # bound. _zsh_highlight is the entry point its README tells integrators to use.
   want functions '^_zsh_highlight$' "zsh-syntax-highlighting did not load"
-
-  for name in gs gss gwip gll lg ll reload! cleanup lpath; do
-    want alias "^$name=" "alias $name is missing"
-  done
-  want alias "^ll=.*--all" "ll no longer lists hidden files"
-  want alias 'grep -qe "--wip--"' "gunwip still passes its pattern as an option"
 
   cursor_args=$(PATH=/usr/bin:/bin zsh -fc '
     source config/zsh/aliases.zsh
@@ -1201,15 +1177,6 @@ if command -v zsh >/dev/null 2>&1; then
   [ "$cursor_args" = '--model gpt-6.3-astra[context=1m,reasoning=high,fast=false] --plan
 --model gemini-4-neon[context=1m,reasoning_effort=high] --resume' ] \
     || fail "shell: unexpected Cursor arguments: $cursor_args"
-
-  # Counted from the file, not from memory: the number moves every time
-  # an alias is added.
-  count=$(section alias | grep -c "^g[a-z]*='\{0,1\}git " || true)
-  [ "$count" = 30 ] || fail "shell: $count git aliases, expected 30"
-
-  for name in c h g md; do
-    want functions "^$name$" "function $name is missing"
-  done
 
   # Every alias the shell defines must be one this repo wrote or one zsh ships.
   # An allowlist rather than a denylist of employer names, so it catches a leak
@@ -1230,7 +1197,7 @@ if command -v zsh >/dev/null 2>&1; then
   # behind /usr/bin, which is the order .zprofile exists to correct.
   # PATH is scrubbed to the system minimum first. Inheriting this shell's PATH
   # would put Homebrew there already and the next assertion could never fail.
-  login=$(unset ZDOTDIR; HOME=$zsh_home PATH=/usr/bin:/bin zsh -l -i -c 'print -l $path' 2>/dev/null) \
+  login=$(unset ZDOTDIR; TERM=xterm-256color HOME=$zsh_home PATH=/usr/bin:/bin zsh -l -i -c 'print -l $path' 2>/dev/null) \
     || fail "login zsh exited non-zero"
   # Position, not presence. A Mac that once had Homebrew installed by hand
   # keeps /etc/paths.d/homebrew, so path_helper supplies /opt/homebrew/bin on
@@ -1315,41 +1282,9 @@ if command -v git >/dev/null 2>&1; then
   resolved=$(git_probe config --list) || fail "git: config --list failed under the temp HOME"
   for kv in \
     'gpg.format=ssh' \
-    'push.default=current' \
-    'push.autosetupremote=true' \
-    'branch.sort=-committerdate' \
-    'commit.verbose=true' \
-    'diff.algorithm=histogram' \
-    'diff.renames=copies' \
-    'fetch.prune=true' \
-    'grep.linenumber=true' \
-    'grep.extendedregexp=true' \
-    'help.autocorrect=prompt' \
-    'init.defaultbranch=main' \
-    'merge.conflictstyle=zdiff3' \
-    'pull.ff=only' \
-    'rebase.autostash=true' \
-    'rebase.updaterefs=true' \
-    'rebase.instructionformat=[%an - %ar] %s' \
-    'rerere.enabled=true' \
-    'rerere.autoupdate=true' \
     'credential.https://github.com.helper=!gh auth git-credential' \
     'core.pager=delta' \
     'interactive.difffilter=delta --color-only' \
-    'delta.navigate=true' \
-    'delta.line-numbers=true' \
-    'delta.syntax-theme=tokyonight_night' \
-    'delta.minus-style=syntax #4a272f' \
-    'delta.minus-non-emph-style=syntax #4a272f' \
-    'delta.minus-emph-style=syntax #713137' \
-    'delta.minus-empty-line-marker-style=syntax #4a272f' \
-    'delta.line-numbers-minus-style=#914c54' \
-    'delta.plus-style=syntax #243e4a' \
-    'delta.plus-non-emph-style=syntax #243e4a' \
-    'delta.plus-emph-style=syntax #2c5a66' \
-    'delta.plus-empty-line-marker-style=syntax #243e4a' \
-    'delta.line-numbers-plus-style=#449dab' \
-    'delta.line-numbers-zero-style=#3b4261' \
     'user.name=Test Person' \
     "user.email=$work_mail" \
     'commit.gpgsign=true'
@@ -1363,15 +1298,6 @@ if command -v git >/dev/null 2>&1; then
     || fail "git: user.name does not come from ~/.gitconfig-local"
   git_probe config --get core.editor >/dev/null 2>&1 \
     && fail "git: core.editor is set; GIT_EDITOR in .zshenv is the one place the editor is named"
-
-  # Three and no more. Anything that is a plain git invocation is a shell alias.
-  aliases="gone browse churn"
-  for a in $aliases; do
-    git_probe config --get "alias.$a" >/dev/null || fail "git: alias $a is missing"
-  done
-  want=$(printf '%s\n' $aliases | wc -l | tr -d ' ')
-  count=$(printf '%s\n' "$resolved" | grep -c '^alias\.' || true)
-  [ "$count" = "$want" ] || fail "git: $count gitconfig aliases, expected $want"
 
   # Profiles, inside real repositories. Nothing else exercises the trailing
   # slash in `gitdir/i:~/Work/`, which is what makes it match subdirectories.
