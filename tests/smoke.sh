@@ -198,9 +198,13 @@ tmp_home=$(mktemp -d)
 trap 'rm -rf "$tmp_home"' EXIT
 
 out=$(HOME=$tmp_home sh bin/macos-post-defaults --dry-run) || fail "macos-post-defaults --dry-run"
-echo "$out" | grep -q 'persistent-apps -array' || fail "post-defaults: Dock array write missing"
+echo "$out" | grep -q 'persistent-apps -array' || fail "post-defaults: Dock persistent-apps write missing"
+echo "$out" | grep -q 'persistent-others -array' || fail "post-defaults: Dock persistent-others write missing"
+echo "$out" | grep -q 'MenuItemHidden -bool true' || fail "post-defaults: Spotlight MenuItemHidden write missing"
 echo "$out" | grep -q 'dict-add 64 ' || fail "post-defaults: hotkey 64 missing"
 echo "$out" | grep -q 'dict-add 65 ' || fail "post-defaults: hotkey 65 missing"
+HOME=$tmp_home sh bin/macos-post-defaults --bogus >/dev/null 2>&1 \
+  && fail "post-defaults: unknown argument accepted"
 ok "macos-post-defaults --dry-run"
 
 # Both executables point at stubs or at nothing.

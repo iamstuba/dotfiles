@@ -1,7 +1,7 @@
 #!/bin/sh
 # Post-defaults hook: what mise's typed defaults cannot write (arrays, dicts,
-# -currentHost, run-time values), then the killalls. Runs every
-# bootstrap on system binaries only. --dry-run or DRY_RUN=1 prints.
+# -currentHost), then the killalls. Runs every bootstrap on system binaries
+# only. --dry-run or DRY_RUN=1 prints.
 set -eu
 
 case "${1:-}" in
@@ -18,8 +18,6 @@ run defaults write com.apple.dock persistent-others -array
 run defaults write com.apple.dock autohide-delay -float 0
 run defaults write com.apple.dock autohide-time-modifier -float 0
 
-# Spotlight. Written whole, so a manual toggle is reset on rerun.
-run defaults write com.apple.Spotlight EnabledPreferenceRules -array "Custom.relatedContents"
 run defaults -currentHost write com.apple.Spotlight MenuItemHidden -bool true
 
 # Spotlight hotkeys off so Vorssaint can take Cmd+Space. Applies at next login.
@@ -30,15 +28,6 @@ hotkey() {
 hotkey 64 1048576
 hotkey 65 1572864
 
-# Apple Intelligence. The key is the Apple Account DSID, so this waits for sign-in.
-dsid=$(/usr/libexec/PlistBuddy -c 'print Accounts:0:AccountDSID' \
-  "$HOME/Library/Preferences/MobileMeAccounts.plist" 2>/dev/null || true)
-if [ -n "$dsid" ]; then
-  run defaults write com.apple.CloudSubscriptionFeatures.optIn "$dsid" -bool false
-else
-  echo "macos-post-defaults: no Apple Account yet, Apple Intelligence key skipped"
-fi
-
 wallpaper="$repo/assets/wallpaper.jpg"
 if [ -f "$wallpaper" ]; then
   run osascript -e "tell application \"System Events\" to tell every desktop to set picture to \"$wallpaper\""
@@ -46,5 +35,5 @@ else
   echo "macos-post-defaults: $wallpaper missing, wallpaper skipped"
 fi
 
-run killall Dock Finder Spotlight usernoted 2>/dev/null || true
-echo "macos-post-defaults: log out for key repeat, Siri and the menu bar; reboot for Apple Intelligence."
+run killall Dock Finder Spotlight 2>/dev/null || true
+echo "macos-post-defaults: log out for key repeat, Siri and the menu bar."
