@@ -7,8 +7,8 @@
 onboarding = false
 
 [theme]
-# The bundled port, so this window matches the other thirteen tools.
-name = "tokyo-night"
+# herdr ships one bundled Catppuccin theme, under this name.
+name = "catppuccin"
 
 [update]
 # Both default true and reach herdr.dev in the background.

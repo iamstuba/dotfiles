@@ -1,6 +1,6 @@
 font-family = "Monaspace Neon"
 font-size = 12
-theme = TokyoNight Night
+theme = Catppuccin Mocha
 
 # Left Option types every Finnish bracket, brace, @ and $. Right Option is
 # free, so it is Alt for zsh, Neovim and herdr.

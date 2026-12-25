@@ -1137,7 +1137,7 @@ if command -v zsh >/dev/null 2>&1; then
   }
 
   for var in XDG_CONFIG_HOME ZDOTDIR EDITOR GIT_EDITOR RIPGREP_CONFIG_PATH \
-             EZA_CONFIG_DIR BAT_THEME; do
+             BAT_THEME; do
     want env "^$var=" "$var is not exported"
   done
   # aube's switches and editor exports come from .zshenv alone. Scripts and
@@ -1217,48 +1217,16 @@ if command -v zsh >/dev/null 2>&1; then
   [ -n "$repo_at" ] && [ -n "$usr_at" ] && [ "$repo_at" -lt "$usr_at" ] \
     || fail "shell: a login shell puts \$DOTFILES/bin behind /usr/bin"
 
-  want env "^EZA_CONFIG_DIR=$zsh_home/.config/eza$" "EZA_CONFIG_DIR does not point at the tracked theme directory"
-  if [ -f "$root/config/bat/themes/tokyonight_night.tmTheme" ]; then
-    want env "^BAT_THEME=tokyonight_night$" "BAT_THEME does not name the tracked bat theme"
-  else
-    printf 'skip BAT_THEME: config/bat/themes/tokyonight_night.tmTheme is not fetched yet\n'
-  fi
+  fzf_opts=$(section env | sed -n 's/^FZF_DEFAULT_OPTS=//p')
+  [ -n "$fzf_opts" ] || fail "shell: FZF_DEFAULT_OPTS is not exported"
+  fzf_out=$(printf 'alpha.txt\ntotal.txt\n' | env -i PATH="$probe_path" FZF_DEFAULT_OPTS="$fzf_opts" fzf --filter=tot 2>&1) \
+    || fail "shell: fzf rejects FZF_DEFAULT_OPTS: $fzf_out"
+  [ "$fzf_out" = total.txt ] \
+    || fail "shell: fzf --filter=tot returned '$fzf_out', expected total.txt"
 
   ok "interactive zsh"
 else
   printf 'skip interactive zsh: zsh is not on PATH\n'
-fi
-
-# `bat cache --build` is in the bootstrap task, and a theme that fails to load
-# falls back silently, so the name resolving is not proof. The bootstrap task
-# runs from mise without XDG_CONFIG_HOME exported, and bat defaults to
-# ~/.config/bat on macOS, so both are covered here.
-if command -v bat >/dev/null 2>&1; then
-  bat_home=$(mktemp -d)
-  mkdir -p "$bat_home/.config/bat/themes"
-  # File-level, exactly as the [dotfiles] row spells it.
-  ln -s "$root/config/bat/themes/tokyonight_night.tmTheme" \
-        "$bat_home/.config/bat/themes/tokyonight_night.tmTheme"
-  # XDG_CONFIG_HOME and XDG_CACHE_HOME are unset for these three runs. They are
-  # inherited from whoever calls `mise run check`, and .zshenv exports the
-  # first, so leaving them set points bat at the caller's real ~/.config/bat.
-  # Unset is also the case the bootstrap task actually runs in.
-  (unset XDG_CONFIG_HOME XDG_CACHE_HOME
-   HOME=$bat_home bat cache --build >/dev/null 2>&1) || fail "bat cache --build"
-  (unset XDG_CONFIG_HOME XDG_CACHE_HOME
-   HOME=$bat_home bat --list-themes 2>/dev/null) | grep -qx 'tokyonight_night' \
-    || fail "bat: the theme does not resolve through the symlink"
-  # #c0caf5 is the theme's foreground. A silent fallback paints something else.
-  # bat writes 24-bit colour only when COLORTERM says the terminal takes it, so
-  # without this the check passes in Ghostty and fails under env -i or ssh.
-  (unset XDG_CONFIG_HOME XDG_CACHE_HOME
-   HOME=$bat_home BAT_THEME=tokyonight_night COLORTERM=truecolor bat --color=always --style=plain \
-     "$root/config/ripgrep/config" 2>/dev/null) | grep -q '38;2;192;202;245' \
-    || fail "bat: rendered colours do not come from the tracked theme"
-  rm -rf "$bat_home"
-  ok "bat cache --build"
-else
-  printf 'skip bat cache --build: bat is not on PATH\n'
 fi
 
 # Git, asked rather than grepped. That config/git/config contains the string
@@ -1333,32 +1301,32 @@ if command -v git >/dev/null 2>&1; then
       || fail "git: the global ignore does not cover $pattern through the symlink"
   done
 
-  # delta, the pager. Guarded on bat as well, because delta reads its syntax
-  # theme out of bat's cache. The bootstrap task's `bat cache --build` is what
-  # makes the name resolve, and this builds one the same way. The two
-  # backgrounds below are delta's own keys and survive a syntax theme that never
-  # loaded, so they cannot be the whole assertion. The theme file is tracked, so
-  # its absence fails here rather than skipping.
+  # delta, the pager. This probe reads `BAT_THEME` from `home/.zshenv` and
+  # resolves it against bat's built-in themes with no cache built, then checks
+  # dark diff backgrounds and 24-bit syntax colouring on both deleted and added
+  # lines.
   if command -v delta >/dev/null 2>&1 && command -v bat >/dev/null 2>&1; then
-    mkdir -p "$git_home/.config/bat/themes"
-    ln -s "$root/config/bat/themes/tokyonight_night.tmTheme" \
-          "$git_home/.config/bat/themes/tokyonight_night.tmTheme"
-    # Both XDG vars are unset for the reason the bat block unsets both: they
-    # come from whoever calls `mise run check`, and a set XDG_CACHE_HOME sends
-    # this build into that caller's own bat cache and reads the result back.
-    (unset XDG_CONFIG_HOME XDG_CACHE_HOME
-     HOME=$git_home bat cache --build >/dev/null 2>&1) \
-      || fail "delta: bat cache --build failed under the temp HOME"
+    ln -s "$root/home/.zshenv" "$git_home/.zshenv"
+    bat_theme=$(env -i HOME="$git_home" PATH=/usr/bin:/bin zsh -c 'printf %s "$BAT_THEME"') \
+      || fail "delta: reading BAT_THEME from home/.zshenv failed"
+    [ -n "$bat_theme" ] || fail "delta: home/.zshenv does not export BAT_THEME"
+    # Unset both XDG variables so bat and delta ignore the caller's real
+    # `~/.config/bat` and `~/.cache/bat` and prove the theme resolves without a cache.
+    bat_themes=$(unset XDG_CONFIG_HOME XDG_CACHE_HOME
+                 HOME=$git_home bat --list-themes) \
+      || fail "delta: bat --list-themes failed under the temp HOME"
+    printf '%s\n' "$bat_themes" | grep -qxF -- "$bat_theme" \
+      || fail "delta: bat does not include built-in theme '$bat_theme'"
 
     # Two commits, so there is a real diff to render. setup-git's local file
     # turns gpgsign on and names a stub key, so it is off here.
     delta_repo=$git_home/Personal/repo
-    printf 'one\ntwo\n' >"$delta_repo/f.txt"
-    git_probe -C "$delta_repo" add f.txt || fail "delta: staging the first revision failed"
+    printf 'def old_fn():\n    return 1\n' >"$delta_repo/f.py"
+    git_probe -C "$delta_repo" add f.py || fail "delta: staging the first revision failed"
     git_probe -C "$delta_repo" -c commit.gpgsign=false commit -qm one \
       || fail "delta: the first fixture commit failed"
-    printf 'one\nTWO\nthree\n' >"$delta_repo/f.txt"
-    git_probe -C "$delta_repo" add f.txt || fail "delta: staging the second revision failed"
+    printf 'def new_fn():\n    return 1\n' >"$delta_repo/f.py"
+    git_probe -C "$delta_repo" add f.py || fail "delta: staging the second revision failed"
     git_probe -C "$delta_repo" -c commit.gpgsign=false commit -qm two \
       || fail "delta: the second fixture commit failed"
 
@@ -1367,31 +1335,55 @@ if command -v git >/dev/null 2>&1; then
     # The two run separately so a git failure cannot hide behind delta's exit.
     raw=$(git_probe -C "$delta_repo" log -p -1 --no-color) \
       || fail "delta: git log failed in the fixture repo"
+    delta_err=$git_home/delta.err
     # Exported, not prefixed. A prefix binds to the printf, and delta is the
-    # process that wants the config. COLORTERM is set for the reason the bat
-    # block sets it, because delta reads it the same way.
+    # process that wants the config. `COLORTERM` enables 24-bit colour under `env -i` or `ssh`.
     rendered=$(unset XDG_CONFIG_HOME XDG_CACHE_HOME
                cd "$delta_repo"
                HOME=$git_home
                GIT_CONFIG_NOSYSTEM=1
                COLORTERM=truecolor
-               export HOME GIT_CONFIG_NOSYSTEM COLORTERM
-               printf '%s\n' "$raw" | delta --paging=never) \
+               BAT_THEME=$bat_theme
+               export HOME GIT_CONFIG_NOSYSTEM COLORTERM BAT_THEME
+               printf '%s\n' "$raw" | delta --paging=never 2>"$delta_err") \
       || fail "delta: rendering the diff failed"
-    # #243e4a is plus-style's background, #4a272f is minus-style's, both from the
-    # tracked [delta] block.
-    printf '%s' "$rendered" | grep -q '48;2;36;62;74' \
-      || fail "delta: the added line carries no tokyonight plus background"
-    printf '%s' "$rendered" | grep -q '48;2;74;39;47' \
-      || fail "delta: the removed line carries no tokyonight minus background"
-    # #c0caf5 is the tmTheme's foreground and the only byte here that proves
-    # syntax-theme resolved. A name that does not exist paints both backgrounds
-    # above, writes one line to stderr and exits 0.
-    printf '%s' "$rendered" | grep -q '38;2;192;202;245' \
-      || fail "delta: the diff text is not coloured by the tokyonight_night syntax theme"
+    if [ -s "$delta_err" ]; then
+      cat "$delta_err" >&2
+      fail "delta: rendering the diff wrote to stderr"
+    fi
+    RENDERED=$rendered python3 - <<'DELTA' || fail "delta: rendered diff failed theme or syntax checks"
+import os, re, sys
+
+lines = os.environ["RENDERED"].splitlines()
+old_lines = [line for line in lines if "old_fn" in line]
+new_lines = [line for line in lines if "new_fn" in line]
+if len(old_lines) != 1 or len(new_lines) != 1:
+    sys.exit(f"expected one deleted and one added line, got {len(old_lines)} and {len(new_lines)}")
+
+def backgrounds(line):
+    return [(int(r), int(g), int(b)) for r, g, b in re.findall(r"48;2;(\d+);(\d+);(\d+)", line)]
+
+def has_fg_token(line, token):
+    return bool(re.search(r"\x1b\[[0-9;]*38;2;\d+;\d+;\d+[0-9;]*m" + re.escape(token), line))
+
+errs = []
+old_line, new_line = old_lines[0], new_lines[0]
+if not any(r > g and r > b and max(r, g, b) < 128 for r, g, b in backgrounds(old_line)):
+    errs.append(f"deleted line lacks a dark red background: {old_line!r}")
+if not any(g > r and g > b and max(r, g, b) < 128 for r, g, b in backgrounds(new_line)):
+    errs.append(f"added line lacks a dark green background: {new_line!r}")
+for label, line, ident in (("deleted", old_line, "old_fn"), ("added", new_line, "new_fn")):
+    for token in ("def", ident):
+        if not has_fg_token(line, token):
+            errs.append(f"{label} line lacks 24-bit syntax foreground on {token!r}: {line!r}")
+
+for e in errs:
+    print("  " + e, file=sys.stderr)
+sys.exit(1 if errs else 0)
+DELTA
     ok "delta pager"
   else
-    printf 'skip delta pager: delta, bat or the tracked bat theme is missing\n'
+    printf 'skip delta pager: delta or bat is missing\n'
   fi
 
   # The include is the last line of the tracked file so the machine's own file
@@ -1438,75 +1430,6 @@ for forge in github gitlab; do
     || fail "ssh: $forge.com lacks IdentitiesOnly yes, so the agent offers every key it holds"
 done
 ok "ssh host stanzas"
-
-# Tracked config files, through one probe. Each names dotted paths and the value
-# it expects, so a missing path and a changed value fail separately.
-#
-# A numeric segment indexes a list.
-#
-# The fourth argument names paths that must not resolve at all. Absence is its
-# own assertion and the expected-value map cannot make it, because a missing
-# path is how that map reports a failure.
-probe_yaml() {
-  # A label, the file, a JSON object of path to expected value, and optionally a
-  # JSON array of paths that must be absent.
-  [ -f "$2" ] || fail "$1: $2 is missing"
-  cfg_json=$(yq -p yaml -o json "$2") || fail "$2 does not parse"
-  SRC=$2 CFG_JSON=$cfg_json WANT_JSON=$3 ABSENT_JSON=${4:-[]} python3 - <<'PROBE' || fail "$1"
-import sys, os, json
-
-cfg = json.loads(os.environ["CFG_JSON"])
-src = os.environ["SRC"]
-errs = []
-missing = object()
-
-def resolve(path):
-    node = cfg
-    for key in path.split("."):
-        if isinstance(node, list):
-            if not key.isdigit() or int(key) >= len(node):
-                return missing
-            node = node[int(key)]
-            continue
-        if not isinstance(node, dict) or key not in node:
-            return missing
-        node = node[key]
-    return node
-
-for path, expected in json.loads(os.environ["WANT_JSON"]).items():
-    got = resolve(path)
-    if got is missing:
-        errs.append(f"{src}: {path} is missing")
-    elif got != expected:
-        errs.append(f"{src}: {path} is {got!r}, expected {expected!r}")
-
-for path in json.loads(os.environ["ABSENT_JSON"]):
-    got = resolve(path)
-    # An empty array is a present key, and the write this catches makes one.
-    if got is not missing:
-        errs.append(f"{src}: {path} is present as {got!r}, expected absent")
-
-for e in errs:
-    print("  " + e, file=sys.stderr)
-sys.exit(1 if errs else 0)
-PROBE
-  ok "$1"
-}
-
-
-# The eza theme, out of the zsh block where it used to live. Nothing here needs
-# zsh, so a machine without one skipped it for no reason.
-#
-# It used to assert only that the file parses, weaker than every other theme
-# probe here. colourful is what eza wants before it honours most of the file,
-# the directory colour is the one most visible on screen, and the last key in
-# the file catches a truncated fetch. A fetch through a markdown converter has
-# already stripped one tracked theme in this repo.
-probe_yaml "eza theme" config/eza/theme.yml '{
-  "colourful": true,
-  "filekinds.directory.foreground": "#7aa2f7",
-  "broken_path_overlay.foreground": "#ff007c"
-}'
 
 # The shared instruction file, which both agents read through their own
 # symlink. `mise run refresh-unslop` rewrites everything between the markers,
@@ -2757,7 +2680,6 @@ set -eu
 case "${0##*/}:${1:-}" in
   mise:completion) echo completion >>"$WIRE/events"; echo fixture ;;
   mise:*) exec "$REAL_MISE" "$@" ;;
-  bat:*) ;;
   herdr:config) ;;
   herdr:integration)
     test -d "$HOME/.$3" && test ! -L "$HOME/.$3" || exit 1
@@ -2794,7 +2716,7 @@ case "${0##*/}:${1:-}" in
 esac
 EOF
 chmod +x "$wire/bin/stub"
-for tool in mise bat herdr shasum claude brew ln cursor-agent; do
+for tool in mise herdr shasum claude brew ln cursor-agent; do
   ln -s stub "$wire/bin/$tool"
 done
 ln -s "$cc_jq" "$wire/bin/jq"

@@ -13,18 +13,7 @@ $nodejs\
 $cmd_duration
 $character"""
 
-# Tokyo Night Night. Module colours below stay ANSI names, which Ghostty
-# already paints; the palette only supplies the shades the ANSI 16 lack.
-palette = "tokyonight"
-
-[palettes.tokyonight]
-accent = "#7aa2f7"
-red = "#f7768e"
-green = "#9ece6a"
-yellow = "#e0af68"
-magenta = "#bb9af7"
-cyan = "#7dcfff"
-muted = "#565f89"
+# Module colours use ANSI names, which Ghostty paints from its theme.
 
 [directory]
 truncation_length = 3     # last three segments at most
@@ -50,9 +39,7 @@ detect_files = ["package.json", ".nvmrc", ".node-version"]
 detect_extensions = []
 
 [cmd_duration]
-# Agents run long commands and this says how long, quietly. The colour is an
-# ANSI name like every other module's, which Ghostty paints from the same
-# palette; the [palettes] block above is for shades the ANSI 16 lack.
+# Agents run long commands and this says how long, quietly.
 min_time = 2000
 style = "bright-black"
 format = "[$duration]($style) "

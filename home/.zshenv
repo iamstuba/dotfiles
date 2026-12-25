@@ -19,12 +19,8 @@ export EDITOR='nvim'
 export GIT_EDITOR='nvim'
 
 export RIPGREP_CONFIG_PATH="$XDG_CONFIG_HOME/ripgrep/config"
-# Without this eza reads ~/Library/Application Support/eza on macOS and the
-# tracked theme never loads.
-export EZA_CONFIG_DIR="$XDG_CONFIG_HOME/eza"
-# Named here rather than in a ~/.config/bat/config, because the symlink map
-# tracks bat's theme file and no bat config file. delta reads the same name.
-export BAT_THEME='tokyonight_night'
+# Both bat and delta read `BAT_THEME` from here, so neither needs a tracked config file.
+export BAT_THEME='Catppuccin Mocha'
 # aube is mise's npm installer. On every npm: install it sends a warm-up
 # request to npm.jsr.io, and this stops it. aube runs inside the mise process
 # and reads only that process's env, so a value in mise's [env] never reaches

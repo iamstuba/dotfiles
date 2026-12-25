@@ -24,9 +24,7 @@ min_version = "2026.8.15"  # last release that changed the dotfiles semantics we
 "~/.config/zsh" = "config/zsh"
 "~/.config/starship.toml" = "config/starship.toml"
 "~/.config/ripgrep/config" = "config/ripgrep/config"
-"~/.config/eza/theme.yml" = "config/eza/theme.yml"
 "~/.config/tuicr/config.toml" = "config/tuicr/config.toml"
-"~/.config/bat/themes/tokyonight_night.tmTheme" = "config/bat/themes/tokyonight_night.tmTheme"
 
 # git. A directory symlink, so config/git/ignore comes along as ~/.config/git/ignore.
 # Identity stays untracked: config/git/config ends by including ~/.gitconfig-local.
@@ -145,7 +143,6 @@ run = [
 [tasks.bootstrap]
 description = "Runs after the tools phase with the manifest's tools on PATH."
 run = [
-  "bat cache --build",  # delta and bat fall back silently without it
   "mise run setup-completions",
   "mise run setup-agents",
   "mise run setup-claude",

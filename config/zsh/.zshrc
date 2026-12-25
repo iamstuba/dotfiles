@@ -100,15 +100,8 @@ command -v mise >/dev/null && eval "$(mise activate zsh)"
 
 if command -v fzf >/dev/null; then
   export FZF_DEFAULT_COMMAND='fd --type f'
-  # Tokyo Night Night, from folke/tokyonight.nvim at extras/fzf. Upstream
-  # builds this value by appending to itself over two lines; one assignment
-  # holding the string is easier to read than the sequence that produces it.
-  export FZF_DEFAULT_OPTS="--highlight-line --info=inline-right --ansi --layout=reverse --border=none \
---color=bg+:#283457 --color=bg:#16161e --color=border:#27a1b9 --color=fg:#c0caf5 \
---color=gutter:#16161e --color=header:#ff9e64 --color=hl+:#2ac3de --color=hl:#2ac3de \
---color=info:#545c7e --color=marker:#ff007c --color=pointer:#ff007c --color=prompt:#2ac3de \
---color=query:#c0caf5:regular --color=scrollbar:#27a1b9 --color=separator:#ff9e64 \
---color=spinner:#ff007c"
+  # fzf inherits Ghostty's ANSI 16 shades; `bg+` and `hl+` override selection contrast.
+  export FZF_DEFAULT_OPTS="--highlight-line --info=inline-right --ansi --layout=reverse --border=none --color=base16,bg+:#313244,hl+:3"
   # The key bindings need a terminal. Without one, the script's restore of
   # the zle option prints "can't change option: zle" twice.
   [[ -t 0 ]] && source <(fzf --zsh)
