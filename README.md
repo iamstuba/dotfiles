@@ -19,10 +19,9 @@ Configuration and setup for my work Mac. Inspired by
 
 System Settings
 
-- Menu Bar: hide the Siri icon.
-- Focus: build one mode that allows only Slack notifications.
+- In Apple Intelligence & Siri, verify Apple Intelligence is off.
+- In Notifications, set [Show previews](https://support.apple.com/guide/mac-help/notifications-settings-mh40583/mac) to When Unlocked.
 - Desktop & Dock: leave "Displays have separate Spaces" on. SketchyBar needs it.
-- Never sign in to Game Center.
 - Keyboard: in Keyboard Shortcuts > Input Sources, untick both shortcuts. The first takes Ctrl+Space, which accepts a zsh suggestion.
 - The native menu bar is hidden under the bar. For its icons and the Wi-Fi name, press Option+Shift+Ö, then B, and hover the top edge. The same two keys bring the bar back.
 
@@ -157,8 +156,7 @@ clone only prints a warning. The installer never pulls either checkout.
 
 Run `mise bootstrap` in a prepared clone to apply the current checkout
 without the installer logins. It clears both Dock pin lists and repeats
-app setup. If you skipped Apple Account sign-in in Setup Assistant, sign
-in and rerun bootstrap to write the Apple Intelligence setting.
+app setup.
 
 The `pre-packages` hook runs `bin/brew-packages` against `Brewfile` with
 `--no-upgrade`. It prefers Workbrew's `brew` and uses Homebrew's otherwise.
