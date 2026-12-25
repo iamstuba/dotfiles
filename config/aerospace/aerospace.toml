@@ -64,7 +64,6 @@ alt-shift-semicolon = 'mode service'
 esc = ['reload-config', 'mode main']
 r = ['flatten-workspace-tree', 'mode main']
 f = ['layout floating tiling', 'mode main']
-backspace = ['close-all-windows-but-current', 'mode main']
 alt-shift-h = ['join-with left', 'mode main']
 alt-shift-j = ['join-with down', 'mode main']
 alt-shift-k = ['join-with up', 'mode main']
@@ -75,13 +74,13 @@ b = ['exec-and-forget sketchybar --bar hidden=toggle', 'mode main']
 # `aerospace enable on` in a terminal.
 q = 'enable off'
 
-# First match wins. A rule for an app this Mac lacks never matches.
+# First match wins.
 [[on-window-detected]]
-if = 'test %{app-bundle-id} = org.mozilla.thunderbird || test %{app-bundle-id} = com.tinyspeck.slackmacgap'
+if = 'test %{app-bundle-id} = com.tinyspeck.slackmacgap'
 run = 'move-node-to-workspace 1'
 
 [[on-window-detected]]
-if = 'test %{app-bundle-id} = net.librewolf.librewolf || test %{app-bundle-id} = com.google.Chrome'
+if = 'test %{app-bundle-id} = com.google.Chrome'
 run = 'move-node-to-workspace 2'
 
 [[on-window-detected]]
