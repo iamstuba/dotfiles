@@ -49,7 +49,7 @@ A shell command mise runs at a fixed point of bootstrap. The three hooks are `pr
 _Avoid_: script, step, phase
 
 **Task**:
-A mise task, run on demand or from bootstrap, with the manifest's tools on PATH. Anything that needs `bat`, `jq` or `herdr` is a task, never a hook.
+A mise task, run on demand or from bootstrap, with the manifest's tools on PATH. Anything that needs `jq` or `herdr` is a task, never a hook.
 _Avoid_: script, job, command
 
 **Manual step**:
@@ -104,7 +104,7 @@ The strip at the top of every display that replaces the hidden macOS menu bar. I
 _Avoid_: menu bar, status bar, top bar
 
 **Theme**:
-The one colour scheme and font pair every tracked config uses. Tokyo Night Night, dark only, Monaspace Neon. No switching.
+Catppuccin Mocha is the colour scheme, dark only, with Monaspace Neon and no switching. Tools use bundled and terminal colours, and small differences between tools are allowed. The bar and Borders share custom colours in `config/sketchybar/colors.sh`.
 _Avoid_: colorscheme, palette, theme pack
 
 **Area**:

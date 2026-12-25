@@ -27,7 +27,7 @@ System Settings
 
 Vorssaint
 
-- In the first-run picker, skip the ready setups and tick only these features: Command Bar, Clipboard, Clean URL, Cut & paste, Quit & close protection, Smooth scrolling, Invert mouse scrolling, Disable mouse acceleration, Music app blocker, Audio device priority. Leave the rest uninstalled: AeroSpace owns windows, Karabiner owns keys, Homebrew and mise own installs (so not Vorssaint's own Homebrew, App updates or Uninstaller features), and bootstrap already sets the wallpaper and keeps Spaces in a fixed order.
+- In the first-run picker, skip the ready setups and tick only these features: Command Bar, Clipboard, Clean URL, Cut & paste, Quit & close protection, Smooth scrolling, Invert mouse scrolling, Disable mouse acceleration, Music app blocker, Audio device priority. Leave the rest uninstalled: AeroSpace owns windows, Karabiner owns keys, Homebrew and mise own installs (so not Vorssaint's own Homebrew, App updates or Uninstaller features), and bootstrap already keeps Spaces in a fixed order.
 
 AeroSpace
 
@@ -82,10 +82,6 @@ After sign-in and after connector or policy changes, check each agent separately
 - In the signed-in directory, run `cursor-agent mcp list-tools <server>`
   for each Cursor CLI server. Compare the names with the `Mcp` denies in
   `~/.config/cursor/cli-config.json`.
-
-Slack
-
-- Preferences > Appearance > Custom theme, paste `#1a1b26,#16161e,#bb9af7,#283457`.
 
 Extra GitHub accounts
 
@@ -187,7 +183,7 @@ homes with external commands stubbed. It does not run live connector checks.
 - `Brewfile` lists the Homebrew packages.
 - `config/mise/config.toml` holds tools, settings, environment variables, the JDK import hook and global tasks. Only the file links into `~/.config/mise/`. Local settings and `conf.d` stay beside it.
 - `config/`: mirrors `~/.config`. `home/`: mirrors `$HOME` for everything outside `~/.config`. `bin/`: scripts on PATH.
-- `install.sh`, `tests/smoke.sh`, `assets/`.
+- `install.sh`, `tests/smoke.sh`.
 
 Planning lives in a private repo cloned at `.scratch/`, ignored here. See
 `docs/agents/` for how agents work in this repo and `CONTEXT.md` for the
