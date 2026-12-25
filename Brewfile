@@ -14,6 +14,9 @@ brew "zsh-syntax-highlighting"
 brew "fzf-tab"
 
 brew "pnpm"
+# Yarn Classic has no formula dependencies, so it runs on mise's Node. The
+# mise registry entry lacks checksum verification or installs Yarn Berry.
+brew "yarn"
 brew "fzf"
 brew "fd"
 brew "ripgrep"
@@ -57,10 +60,10 @@ brew "docker"
 # update:tools.
 brew "awscli"
 brew "glab"
-# Colima runs the docker engine in a Lima VM. The user starts and stops it by
-# hand, so it runs only when asked. Lima on its own is the fallback runtime.
+# Colima runs the docker engine in a Lima VM and pulls `lima` as a dependency.
+# The user starts and stops it by hand, so it runs only when asked. Bootstrap
+# no longer promises Lima as an independent fallback runtime.
 brew "colima"
-brew "lima"
 # docker loads both only from ~/.docker/cli-plugins, which `mise.toml`'s
 # `setup-docker` links to their opt paths.
 brew "docker-compose"

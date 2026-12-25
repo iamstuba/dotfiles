@@ -4,7 +4,7 @@
 [settings]
 minimum_release_age = "7d"                      # reaches tool backends, never casks
 # `RUSTUP_TOOLCHAIN` overrides a project pin unless mise reads it.
-idiomatic_version_file_enable_tools = ["node", "rust"]
+idiomatic_version_file_enable_tools = ["node", "rust", "terraform"]
 # Stops the report mise sends its versions host before each install. The host
 # itself stays on, because without it a fresh Mac's version lookups go to
 # api.github.com and exceed its anonymous rate limit.
@@ -31,6 +31,14 @@ java = "temurin-25"
 # no rust-docs, and no clippy or rustfmt unless the file lists them. A
 # profile or components named in the file still win.
 rust = { version = "latest", profile = "minimal", components = ["clippy", "rustfmt", "rust-analyzer"], postinstall = "rustup set auto-self-update disable && rustup set profile minimal" }
+bun = "latest"
+# Homebrew's `maven` formula pulls in Homebrew's `openjdk` and X11 libraries.
+maven = "latest"
+go = "latest"
+# Pinned to `3.14` so `mise where python@3.14` stays valid for `gcloud`
+# across future `update:tools` runs. Project pins still win inside repos.
+python = "3.14"
+uv = "latest"
 
 [env]
 # Telemetry doubles every request the bar's chip makes, and reports usage.
@@ -229,8 +237,9 @@ run = """
   herdr config check
   mkdir -p ~/.claude
   herdr integration install claude
-  # The published tag runs through `bun`, which the manifest does not install.
-  # Pin the binary too. A release and its checksum can both be replaced.
+  # Pinned to a commit instead of the published tag, which runs actions through
+  # `bun` rather than the standalone binary. Pin the binary too, because a
+  # release and its checksum can both be replaced.
   # Only `mise run refresh-herdr-plugin` or a hand edit moves the two pins.
   plugin_ref=d74b6a1545b8e41660159b750ebf1dee44045f88
   plugin_sha256=9125a7c9dd771f8ee7773cd94683359e58af7cb8cc65e642e66367a3d133a737

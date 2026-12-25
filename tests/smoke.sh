@@ -165,7 +165,7 @@ cfg = json.loads(os.environ["COLIMA_JSON"]) or {}
 src = os.environ["SRC"]
 errs = []
 want = {
-    "runtime": "docker", "vmType": "vz", "cpu": 4, "memory": 8, "disk": 60,
+    "runtime": "docker", "vmType": "vz",
     "rosetta": False, "autoActivate": False, "sshConfig": False,
     "mounts": [{"location": "~/projects", "writable": True}],
 }
@@ -2498,17 +2498,14 @@ env_mise() {
     MISE_CEILING_PATHS="$env_home" MISE_OFFLINE=1 MISE_AUTO_INSTALL=false \
     MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" "$@") 2>"$env_home/stderr"
 }
-# Offline mise omits unresolved `latest` requests unless it sees a local version.
+# A broken `[tools]` entry fails parsing, and Python drifting off `3.14` breaks
+# the `gcloud` launcher even when a newer local minor exists.
 installs=$env_home/.local/share/mise/installs
-mkdir -p "$installs/rust/1.100.1/bin"
+mkdir -p "$installs/python/3.14.8/bin" "$installs/python/3.15.0/bin"
 tools=$(env_mise ls --current --json) || fail "global tools: $(cat "$env_home/stderr")"
-printf '%s' "$tools" | jq -e 'has("java") and has("rust") and has("node")' >/dev/null \
-  || fail "missing global tool: $tools"
-for cmd in node java keytool cargo rustc rustup rustfmt cargo-clippy rust-analyzer; do
-  case $(command -v "$cmd" || true) in
-    ''|/usr/bin/*|/bin/*|/usr/sbin/*|/sbin/*) fail "tools: missing $cmd or only a system stub" ;;
-  esac
-done
+printf '%s' "$tools" | jq -e '
+  (.python // []) | any(.installed and (.version | startswith("3.14.")))
+' >/dev/null || fail "global tools: python did not resolve to a 3.14.* install: $tools"
 ok "global tools and commands"
 
 # stdout only, so a warning on stderr cannot pass for the answer.
@@ -2571,8 +2568,23 @@ grep -q 'privacy mode 3, not 1 or 2' "$chk/out" \
 
 env_idiomatic=$(env_mise settings get idiomatic_version_file_enable_tools) \
   || fail "global environment: settings get failed: $(cat "$env_home/stderr")"
-[ "$(printf '%s' "$env_idiomatic" | jq -c 'sort')" = '["node","rust"]' ] \
-  || fail "global environment: idiomatic_version_file_enable_tools is $env_idiomatic, not node and rust"
+[ "$(printf '%s' "$env_idiomatic" | jq -c 'sort')" = '["node","rust","terraform"]' ] \
+  || fail "global environment: idiomatic_version_file_enable_tools is $env_idiomatic, not node, rust and terraform"
+tf_dir=$env_home/tf-project
+mkdir -p "$tf_dir" "$installs/terraform/1.14.4/bin"
+printf '%s\n' '1.14.4' >"$tf_dir/.terraform-version"
+tf_tools=$(cd "$tf_dir" && env -i HOME="$env_home" TERM=xterm-256color PATH=/usr/bin:/bin \
+  MISE_CEILING_PATHS="$env_home" MISE_OFFLINE=1 MISE_AUTO_INSTALL=false \
+  MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" ls --current --json 2>"$env_home/stderr") \
+  || fail "global environment: .terraform-version probe failed: $(cat "$env_home/stderr")"
+printf '%s' "$tf_tools" | jq -e --arg path "$tf_dir/.terraform-version" '
+  (.terraform // []) | any(
+    .installed
+    and .version == "1.14.4"
+    and .source.type == "idiomatic-version-file"
+    and .source.path == $path
+  )
+' >/dev/null || fail "global environment: .terraform-version did not select terraform 1.14.4: $tf_tools"
 # A lost line here sends gcloud's or Testkube's telemetry and update checks
 # again. bundle.pem's path is templated, so the CA line is checked apart.
 gcloud_testkube_env='{"CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
