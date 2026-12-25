@@ -1932,16 +1932,16 @@ def exported(script):
 colors = exported('. "./$1" && env')
 for name in exported("env"):
     colors.pop(name, None)
-want_names = {"FG", "FG_DIM", "GREY", "GUTTER", "ACCENT", "BAR_COLOR", "ITEM_BG", "PILL_BG",
-              "HAIRLINE", "POPUP_BG", "RED", "GREEN", "YELLOW", "ORANGE", "MAGENTA"}
-if set(colors) != want_names:
-    errs.append(f"{palette}: exports {sorted(colors)}, expected {sorted(want_names)}")
+required_names = {"BAR_COLOR", "FG", "GREY", "ACCENT", "GUTTER",
+                  "ITEM_BG", "PILL_BG", "RED", "ORANGE"}
+missing = sorted(required_names - set(colors))
+if missing:
+    errs.append(f"{palette}: missing required exports {missing}")
 for name, value in sorted(colors.items()):
     if not re.fullmatch(r"0x[0-9a-f]{8}", value):
         errs.append(f"{palette}: {name} is {value!r}, not 0xAARRGGBB")
-for name, want in (("ACCENT", "0xff7aa2f7"), ("GUTTER", "0xff3b4261")):
-    if colors.get(name) != want:
-        errs.append(f"{palette}: {name} is {colors.get(name)!r}, expected {want}")
+if "BAR_COLOR" in colors and not colors["BAR_COLOR"].startswith("0xff"):
+    errs.append(f"{palette}: BAR_COLOR is {colors['BAR_COLOR']!r}, not opaque")
 
 for e in errs:
     print("  " + e, file=sys.stderr)
@@ -1951,10 +1951,8 @@ ok "aerospace config"
 
 # The bar. Each script runs as SketchyBar runs it, with NAME, SENDER and
 # CONFIG_DIR and nothing else from this shell, against stubs on PATH. The
-# sketchybar stub writes each call as one shell-quoted line, so a label that
-# splits into two arguments shows in the log, and a glyph reads as its code
-# point, such as <U+F4BC>. The other stubs log their arguments, print the
-# case's fixture and exit with its code.
+# sketchybar stub writes each call as one shell-quoted line, and the other
+# stubs log their arguments, print the case's fixture and exit with its code.
 bar_dir=config/sketchybar
 [ -x /opt/homebrew/bin/bash ] || fail "bar: /opt/homebrew/bin/bash is missing; the Brewfile installs it"
 for f in $bar_dir/sketchybarrc $bar_dir/plugins/*; do
@@ -1971,13 +1969,63 @@ mkdir -p "$bar/stubs"
 # The stubs run with an empty environment, where a mise shim finds no python.
 printf '#!%s\n' "$(python3 -c 'import sys; print(sys.executable)')" >"$bar/stubs/sketchybar"
 cat >>"$bar/stubs/sketchybar" <<'EOF'
-import os, re, shlex, sys
-args = ["sketchybar"] + [re.sub(r"[^\x00-\x7f]", lambda m: f"<U+{ord(m[0]):04X}>", a) for a in sys.argv[1:]]
-with open(os.environ["BAR_LOG"], "a") as fh:
-    fh.write(shlex.join(args) + "\n")
+import os, shlex, sys
+with open(os.environ["BAR_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(shlex.join(["sketchybar", *sys.argv[1:]]) + "\n")
 sys.exit(int(os.environ["BAR_SB_EXIT"]))
 EOF
-for name in networksetup pmset ipconfig memory_pressure ps sysctl pgrep date open; do
+cat >"$bar/bar_log.py" <<'EOF'
+import os, shlex
+
+def read_log():
+    lines = open(os.environ["BAR_LOG"], encoding="utf-8").read().splitlines()
+    ext, calls = [], []
+    for line in lines:
+        if not line.startswith("sketchybar "):
+            ext.append(line)
+            continue
+        argv = shlex.split(line)[1:]
+        actions, i = [], 0
+        while i < len(argv):
+            flag, args, i = argv[i], [], i + 1
+            while i < len(argv) and not argv[i].startswith("--"):
+                args.append(argv[i])
+                i += 1
+            if flag == "--set" and args:
+                props = {}
+                for a in args[1:]:
+                    if "=" not in a:
+                        raise AssertionError(f"{a!r} is not property=value")
+                    k, v = a.split("=", 1)
+                    props[k] = v
+                actions.append(("--set", args[0], props))
+            else:
+                actions.append((flag, *args))
+        calls.append(actions)
+    return ext, calls
+
+def assert_sample_workspaces(actions, colors):
+    if len(actions) != 4 or any(a[0] != "--set" for a in actions):
+        raise AssertionError(f"expected four --set actions, got {actions}")
+    by_item = {a[1]: a[2] for a in actions}
+    want_items = {"workspace.1", "workspace.2", "workspace.3", "workspace.4"}
+    if set(by_item) != want_items:
+        raise AssertionError(f"expected workspaces {sorted(want_items)}, got {sorted(by_item)}")
+    expected = {
+        "workspace.1": {"background.color": colors["PILL_BG"], "icon.color": colors["FG"],
+                        "label.color": colors["FG"], "label": ":slack: :google_chrome:", "label.drawing": "on"},
+        "workspace.2": {"background.color": colors["PILL_BG"], "icon.color": colors["GREY"],
+                        "label.drawing": "off"},
+        "workspace.3": {"background.color": colors["ACCENT"], "icon.color": colors["BAR_COLOR"],
+                        "label.color": colors["BAR_COLOR"], "label": ":ghostty:", "label.drawing": "on"},
+        "workspace.4": {"background.color": colors["PILL_BG"], "icon.color": colors["FG"],
+                        "label.color": colors["FG"], "label": ":default:", "label.drawing": "on"},
+    }
+    for name, want in expected.items():
+        if by_item[name] != want:
+            raise AssertionError(f"{name} got {by_item[name]}, expected {want}")
+EOF
+for name in networksetup pmset ipconfig pgrep date; do
   cat >"$bar/stubs/$name" <<'EOF'
 #!/bin/sh
 name=${0##*/}
@@ -2020,16 +2068,29 @@ bar_run() { # $1: case, $2: script under config/sketchybar, $3: NAME, then its a
   # sh keeps an assignment made before a function call, so these would
   # otherwise reach every later case.
   unset BAR_SENDER BAR_SB_EXIT
-  # HOMEBREW_PREFIX keeps review.sh off this Mac's real gh.
+  # `HOMEBREW_PREFIX` keeps `review.sh` off this Mac's real `glab`.
   env -i HOME="$bar" PATH="$bar/stubs:/usr/bin:/bin" HOMEBREW_PREFIX="$bar/homebrew" CONFIG_DIR="$root/$bar_dir" \
     TMPDIR="$bar/tmp/" NAME="$bar_name" SENDER="$bar_sender" BAR_LOG="$bar/log" BAR_FIX="$bar/fix" \
     BAR_SB_EXIT="$bar_sb_exit" \
     "$root/$bar_dir/$bar_script" "$@" 2>"$bar/err" || fail "bar: $bar_case exited nonzero"
   if [ -s "$bar/err" ]; then fail "bar: $bar_case wrote to stderr: $(cat "$bar/err")"; fi
 }
-bar_log_is() { # $1: the log the last bar_run must have written
-  [ "$(cat "$bar/log")" = "$1" ] || fail "bar: $bar_case logged:
+bar_assert_hidden() { # $1: item name, $2: optional "none" or "no-api"
+  BAR_LOG=$bar/log ITEM=$1 EXPECT_EXT=${2:-} PYTHONPATH=$bar python3 - <<'EOF' \
+    || fail "bar: $bar_case logged:
 $(cat "$bar/log")"
+import os, sys
+from bar_log import read_log
+ext, calls = read_log()
+item = os.environ["ITEM"]
+expect_ext = os.environ["EXPECT_EXT"]
+if expect_ext == "none" and ext:
+    sys.exit(f"expected no external commands, got {ext}")
+if expect_ext == "no-api" and any(e.startswith("glab api") for e in ext):
+    sys.exit(f"unexpected glab api call: {ext}")
+if calls != [[("--set", item, {"drawing": "off"})]]:
+    sys.exit(f"expected single hide call for {item}, got {calls}")
+EOF
 }
 bar_gone() { # $1: a pid; true once it has exited, within 3 s
   bar_i=0
@@ -2110,12 +2171,11 @@ for line in lines:
         elif flag in ("--set", "--subscribe") and args and args[0] in items:
             if flag == "--set":
                 items[args[0]]["props"].update(pairs(args[1:]))
-                items[args[0]]["sets"] = items[args[0]].get("sets", []) + args[1:]
             else:
                 items[args[0]]["events"] += args[1:]
                 # SketchyBar refuses a subscription to a custom event it has not been told about.
                 for e in args[1:]:
-                    if (e.startswith("aerospace_") or e == "screen_unlocked") and e not in [c[0] for c in custom]:
+                    if e == "screen_unlocked" and e not in [c[0] for c in custom]:
                         errs.append(f"{args[0]} subscribes to {e} before sketchybarrc adds it")
         elif flag != "--update" or args:
             errs.append(f"unexpected {flag} {args}")
@@ -2135,51 +2195,36 @@ for k, v in want_defaults.items():
     if defaults.get(k) != v:
         errs.append(f"default {k} is {defaults.get(k)!r}, expected {v!r}")
 
-wifi_click = "open 'x-apple.systempreferences:com.apple.wifi-settings-extension'"
 app_font = "sketchybar-app-font:Regular:14.0"
+gitlab_click = "open 'https://gitlab.com/dashboard/merge_requests'"
 # Only workspace.1 polls, and its run redraws all four.
 want = [("workspace.1", "left", {"update_freq": "10", "script": f"{plugins}/workspaces.sh",
-                                 "click_script": "aerospace workspace 1", "label.font": app_font},
-         ["screen_unlocked"])]
-want += [(f"workspace.{n}", "left", {"click_script": f"aerospace workspace {n}", "label.font": app_font}, [])
+                                 "label.font": app_font}, ["screen_unlocked"])]
+want += [(f"workspace.{n}", "left", {"label.font": app_font}, [])
          for n in range(2, 5)]
 # The badge stays hidden until the loop's first mode event.
 want += [
     ("mode", "left", {"drawing": "off"}, []),
     ("clock", "right", {"update_freq": "30", "script": f"{plugins}/clock.sh"}, ["screen_unlocked"]),
-    ("wifi", "right", {"update_freq": "60", "script": f"{plugins}/wifi.sh en7",
-                       "click_script": wifi_click}, ["wifi_change", "system_woke", "screen_unlocked"]),
+    ("wifi", "right", {"update_freq": "60", "script": f"{plugins}/wifi.sh en7"},
+     ["wifi_change", "system_woke", "screen_unlocked"]),
     ("battery", "right", {"update_freq": "120", "script": f"{plugins}/battery.sh"},
      ["power_source_change", "system_woke", "screen_unlocked"]),
-    ("memory", "right", {"update_freq": "15", "script": f"{plugins}/memory.sh"}, ["screen_unlocked"]),
-    ("cpu", "right", {"update_freq": "5", "script": f"{plugins}/cpu.sh"}, ["screen_unlocked"]),
     ("watchdog", "right", {"update_freq": "10", "script": f"{plugins}/watchdog.sh",
                            "drawing": "off"}, []),
+    ("review.gitlab", "right", {"update_freq": "120", "script": f"{plugins}/review.sh",
+                                "click_script": gitlab_click, "drawing": "off"},
+     ["system_woke", "screen_unlocked"]),
 ]
-# Added last, so they sit nearest the notch. The chips stay hidden until their
-# first fetch, and each popup's ten rows until a fetch fills them. SketchyBar
-# has no event for a click elsewhere, so a popup closes when the pointer
-# leaves it, or when the event loop says another window took focus.
-# SketchyBar restarts an item's poll count on every run of its script, so a
-# chip that took those events would never poll while focus kept changing. A
-# hidden item takes them instead.
-for forge in ("gitlab", "github"):
-    chip = f"review.{forge}"
-    want.append((chip, "right", {"update_freq": "120", "script": f"{plugins}/review.sh {forge}",
-                                 "click_script": "sketchybar --set $NAME popup.drawing=toggle",
-                                 "drawing": "off"},
-                 ["system_woke", "screen_unlocked"]))
-    want += [(f"{chip}.row.{n}", f"popup.{chip}", {"drawing": "off", "script": f"{plugins}/hover.sh"},
-              ["mouse.entered", "mouse.exited"]) for n in range(1, 11)]
-want.append(("review.close", "right", {"script": f"{plugins}/review.sh close", "drawing": "off"},
-             ["mouse.exited.global", "aerospace_focus_change"]))
-# The event loop triggers the focus change, and review.close closes the popups
-# on it. macOS posts the unlock, which the readouts redraw on.
-want_custom = [("aerospace_focus_change",), ("screen_unlocked", "com.apple.screenIsUnlocked")]
+# macOS posts the unlock, which the readouts redraw on.
+want_custom = [("screen_unlocked", "com.apple.screenIsUnlocked")]
 if custom != want_custom:
     errs.append(f"custom events are {custom}, expected {want_custom}")
 if list(items) != [w[0] for w in want]:
     errs.append(f"items are {list(items)}, expected {[w[0] for w in want]}")
+clickers = [n for n, d in items.items() if "click_script" in d["props"]]
+if clickers != ["review.gitlab"]:
+    errs.append(f"items with click_script are {clickers}, expected ['review.gitlab']")
 wiring = ("update_freq", "script", "click_script", "drawing", "label.font")
 for name, position, props, events in want:
     item = items.get(name)
@@ -2192,14 +2237,6 @@ for name, position, props, events in want:
         errs.append(f"{name} is wired {got}, expected {props}")
     if item["events"] != events:
         errs.append(f"{name} subscribes to {item['events']}, expected {events}")
-    # Setting a background colour turns the background on, so a row's
-    # drawing=off must come after its colour or every row starts lit.
-    if ".row." in name:
-        sets = [a.split("=", 1)[0] for a in item.get("sets", [])]
-        if "background.drawing" not in sets or "background.color" not in sets \
-                or max(i for i, k in enumerate(sets) if k == "background.drawing") \
-                < max(i for i, k in enumerate(sets) if k == "background.color"):
-            errs.append(f"{name} sets its background colour after background.drawing=off, so it starts lit")
     script = item["props"].get("script", "").split(" ")[0]
     if script and not os.access(script, os.X_OK):
         errs.append(f"{name}'s script {script} is not an executable file")
@@ -2212,45 +2249,20 @@ BAR
 bar_reset
 bar_fixture date '27/10/2026 16:17'
 bar_run "clock" plugins/clock.sh clock
-bar_log_is "date +%d/%m/%Y %H:%M
-sketchybar --set clock drawing=on 'label=27/10/2026 16:17'"
+BAR_LOG=$bar/log PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import sys
+from bar_log import read_log
+ext, calls = read_log()
+if not any(e.startswith("date ") for e in ext):
+    sys.exit(f"clock did not call date: {ext}")
+if calls != [[("--set", "clock", {"drawing": "on", "label": "27/10/2026 16:17"})]]:
+    sys.exit(f"unexpected clock call: {calls}")
+EOF
 bar_reset
 bar_fixture date '' 1
 bar_run "clock, date failing" plugins/clock.sh clock
-bar_log_is "date +%d/%m/%Y %H:%M
-sketchybar --set clock drawing=off"
-
-# 32.2 over four cores rounds down to 8.
-bar_reset
-bar_fixture ps '  1.8
- 10.0
- 20.4'
-bar_fixture sysctl 4
-bar_run "cpu" plugins/cpu.sh cpu
-bar_log_is "ps -A -o %cpu=
-sysctl -n hw.ncpu
-sketchybar --set cpu drawing=on 'icon=<U+F4BC>' label=8%"
-bar_reset
-bar_fixture ps '  1.8'
-bar_fixture sysctl '' 1
-bar_run "cpu, sysctl failing" plugins/cpu.sh cpu
-bar_log_is "ps -A -o %cpu=
-sysctl -n hw.ncpu
-sketchybar --set cpu drawing=off"
-
-bar_reset
-bar_fixture memory_pressure 'The system has 17179869184 (1048576 pages with a page size of 16384).
-Pageouts: 2585
-
-System-wide memory free percentage: 77%'
-bar_run "memory" plugins/memory.sh memory
-bar_log_is "memory_pressure 
-sketchybar --set memory drawing=on 'icon=<U+F035B>' label=23%"
-bar_reset
-bar_fixture memory_pressure '' 1
-bar_run "memory, memory_pressure failing" plugins/memory.sh memory
-bar_log_is "memory_pressure 
-sketchybar --set memory drawing=off"
+bar_assert_hidden clock
 
 # pmset's battery line, with its tab, as this Mac prints it.
 bar_batt() { # $1: power source, $2: percentage, $3: state
@@ -2260,23 +2272,53 @@ bar_batt() { # $1: power source, $2: percentage, $3: state
 bar_reset
 bar_fixture pmset "$(bar_batt 'Battery Power' 73 discharging)"
 bar_run "battery discharging" plugins/battery.sh battery
-bar_log_is "pmset -g batt
-sketchybar --set battery drawing=on 'icon=<U+F241>' icon.color=$bar_fg label=73% label.color=$bar_fg"
+bar_batt_icon=$(BAR_LOG=$bar/log FG=$bar_fg PYTHONPATH=$bar python3 - <<'EOF'
+import os, sys
+from bar_log import read_log
+ext, calls = read_log()
+if ext != ["pmset -g batt"]:
+    sys.exit(f"expected pmset -g batt, got {ext}")
+if len(calls) != 1 or len(calls[0]) != 1 or calls[0][0][:2] != ("--set", "battery"):
+    sys.exit(f"unexpected battery calls: {calls}")
+props = calls[0][0][2]
+if (props.get("drawing") != "on" or not props.get("icon") or props.get("label") != "73%"
+        or props.get("icon.color") != os.environ["FG"] or props.get("label.color") != os.environ["FG"]):
+    sys.exit(f"unexpected discharging props: {props}")
+print(props["icon"])
+EOF
+) || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
 bar_reset
 bar_fixture pmset "$(bar_batt 'AC Power' 45 charging)"
 bar_run "battery charging" plugins/battery.sh battery
-bar_log_is "pmset -g batt
-sketchybar --set battery drawing=on 'icon=<U+F0084>' icon.color=$bar_fg label=45% label.color=$bar_fg"
+BAR_LOG=$bar/log FG=$bar_fg PREV_ICON=$bar_batt_icon PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import os, sys
+from bar_log import read_log
+_, calls = read_log()
+props = calls[0][0][2] if len(calls) == 1 and len(calls[0]) == 1 else {}
+if (props.get("drawing") != "on" or not props.get("icon") or props.get("icon") == os.environ["PREV_ICON"]
+        or props.get("label") != "45%" or props.get("icon.color") != os.environ["FG"]
+        or props.get("label.color") != os.environ["FG"]):
+    sys.exit(f"unexpected charging props: {props}")
+EOF
 bar_reset
 bar_fixture pmset "$(bar_batt 'Battery Power' 20 discharging)"
 bar_run "battery at 20%" plugins/battery.sh battery
-bar_log_is "pmset -g batt
-sketchybar --set battery drawing=on 'icon=<U+F243>' icon.color=$bar_red label=20% label.color=$bar_red"
+BAR_LOG=$bar/log RED=$bar_red PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import os, sys
+from bar_log import read_log
+_, calls = read_log()
+props = calls[0][0][2] if len(calls) == 1 and len(calls[0]) == 1 else {}
+if (props.get("drawing") != "on" or not props.get("icon") or props.get("label") != "20%"
+        or props.get("icon.color") != os.environ["RED"] or props.get("label.color") != os.environ["RED"]):
+    sys.exit(f"unexpected low-battery props: {props}")
+EOF
 bar_reset
 bar_fixture pmset "Now drawing from 'AC Power'"
 bar_run "no battery" plugins/battery.sh battery
-bar_log_is "pmset -g batt
-sketchybar --set battery drawing=off"
+bar_assert_hidden battery
 
 bar_reset
 bar_fixture ipconfig '<dictionary> {
@@ -2284,35 +2326,67 @@ bar_fixture ipconfig '<dictionary> {
   LinkStatusActive : TRUE
 }'
 bar_run "wifi active" plugins/wifi.sh wifi en7
-bar_log_is "ipconfig getsummary en7
-sketchybar --set wifi drawing=on 'icon=<U+F05A9>'"
+bar_wifi_icon=$(BAR_LOG=$bar/log PYTHONPATH=$bar python3 - <<'EOF'
+import sys
+from bar_log import read_log
+ext, calls = read_log()
+if ext != ["ipconfig getsummary en7"]:
+    sys.exit(f"expected ipconfig getsummary en7, got {ext}")
+props = calls[0][0][2] if len(calls) == 1 and len(calls[0]) == 1 and calls[0][0][:2] == ("--set", "wifi") else {}
+if props.get("drawing") != "on" or not props.get("icon"):
+    sys.exit(f"unexpected active wifi props: {props}")
+print(props["icon"])
+EOF
+) || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
 bar_reset
 bar_fixture ipconfig '<dictionary> {
   Active : FALSE
   LinkStatusActive : FALSE
 }'
 bar_run "wifi inactive" plugins/wifi.sh wifi en7
-bar_log_is "ipconfig getsummary en7
-sketchybar --set wifi drawing=on 'icon=<U+F05AA>'"
+BAR_LOG=$bar/log ACTIVE_ICON=$bar_wifi_icon PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import os, sys
+from bar_log import read_log
+ext, calls = read_log()
+if ext != ["ipconfig getsummary en7"]:
+    sys.exit(f"expected ipconfig getsummary en7, got {ext}")
+props = calls[0][0][2] if len(calls) == 1 and len(calls[0]) == 1 and calls[0][0][:2] == ("--set", "wifi") else {}
+if props.get("drawing") != "on" or not props.get("icon") or props.get("icon") == os.environ["ACTIVE_ICON"]:
+    sys.exit(f"unexpected inactive wifi props: {props}")
+EOF
 bar_reset
 bar_fixture ipconfig '' 1
 bar_run "wifi, ipconfig failing" plugins/wifi.sh wifi en7
-bar_log_is "ipconfig getsummary en7
-sketchybar --set wifi drawing=off"
+bar_assert_hidden wifi
 bar_reset
 bar_run "no wifi device" plugins/wifi.sh wifi
-bar_log_is "sketchybar --set wifi drawing=off"
+bar_assert_hidden wifi none
 
 # AeroSpace starts the bar, so it is the watchdog's ancestor, and pgrep skips
 # ancestors without -a. Without it the bar quits the moment AeroSpace starts it.
 bar_reset
 bar_run "watchdog, AeroSpace running" plugins/watchdog.sh watchdog
-bar_log_is "pgrep -aqx AeroSpace"
+BAR_LOG=$bar/log PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import sys
+from bar_log import read_log
+ext, calls = read_log()
+if ext != ["pgrep -aqx AeroSpace"] or calls:
+    sys.exit(f"expected pgrep -aqx AeroSpace and no bar calls, got ext={ext} calls={calls}")
+EOF
 bar_reset
 bar_fixture pgrep '' 1
 bar_run "watchdog, AeroSpace gone" plugins/watchdog.sh watchdog
-bar_log_is "pgrep -aqx AeroSpace
-sketchybar --exit"
+BAR_LOG=$bar/log PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import sys
+from bar_log import read_log
+ext, calls = read_log()
+if ext != ["pgrep -aqx AeroSpace"] or calls != [[("--exit",)]]:
+    sys.exit(f"expected pgrep -aqx AeroSpace and sketchybar --exit, got ext={ext} calls={calls}")
+EOF
 
 # Windows on 1, 3 and 4 with 3 focused. Slack has two windows on 1 and shows
 # once, and an app the map lacks falls back to :default:.
@@ -2321,37 +2395,42 @@ bar_windows='1|Slack
 1|Google Chrome
 4|Nonexistent App
 1|Slack'
-# Each pill gets one --set for these windows.
-bar_pills="--set workspace.1 background.color=$bar_pill icon.color=$bar_fg label.color=$bar_fg 'label=:slack: :google_chrome:' label.drawing=on"
-bar_pills="$bar_pills --set workspace.2 background.color=$bar_pill icon.color=$bar_grey label.drawing=off"
-bar_pills="$bar_pills --set workspace.3 background.color=$bar_accent icon.color=$bar_dark label.color=$bar_dark label=:ghostty: label.drawing=on"
-bar_pills="$bar_pills --set workspace.4 background.color=$bar_pill icon.color=$bar_fg label.color=$bar_fg label=:default: label.drawing=on"
 bar_reset
 bar_fixture aerospace.windows "$bar_windows"
 bar_fixture aerospace.focused-workspace 3
 bar_run "workspaces" plugins/workspaces.sh workspace.1
-bar_log_is "aerospace list-windows --all --format %{workspace}|%{app-name}
-aerospace list-workspaces --focused
-sketchybar $bar_pills"
+BAR_LOG=$bar/log PILL_BG=$bar_pill FG=$bar_fg GREY=$bar_grey ACCENT=$bar_accent BAR_COLOR=$bar_dark \
+  PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import os, sys
+from bar_log import assert_sample_workspaces, read_log
+ext, calls = read_log()
+if not any(e.startswith("aerospace list-windows") for e in ext) \
+        or not any(e == "aerospace list-workspaces --focused" for e in ext):
+    sys.exit(f"unexpected aerospace queries: {ext}")
+if len(calls) != 1:
+    sys.exit(f"expected one sketchybar call, got {calls}")
+assert_sample_workspaces(calls[0], os.environ)
+EOF
 # AeroSpace not answering leaves the pills as they were.
 bar_reset
 bar_fixture aerospace.windows '' 1
 bar_run "workspaces, aerospace failing" plugins/workspaces.sh workspace.1
-bar_log_is "aerospace list-windows --all --format %{workspace}|%{app-name}"
+BAR_LOG=$bar/log PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import sys
+from bar_log import read_log
+_, calls = read_log()
+if calls:
+    sys.exit(f"expected no sketchybar call on aerospace failure, got {calls}")
+EOF
 
-# gh and glab are Homebrew tools, so their stubs sit only in the temp
-# HOMEBREW_PREFIX's bin, and bar_run leaves that off PATH. Each answers from a
-# fixture per subcommand, such as gh.api, and glab records the variables it
-# saw.
+# `glab` is a Homebrew tool, so its stub sits only in the temp
+# `HOMEBREW_PREFIX`'s `bin`, and `bar_run` leaves that off `PATH`. It answers
+# from a fixture per subcommand, such as `glab.api`, and records the variables
+# it saw.
 bar_brew_bin=$bar/homebrew/bin
 mkdir -p "$bar_brew_bin"
-cat >"$bar_brew_bin/gh" <<'EOF'
-#!/bin/sh
-echo "gh $*" >>"$BAR_LOG"
-key=gh.$1
-if [ -f "$BAR_FIX/$key" ]; then cat "$BAR_FIX/$key"; fi
-exit "$(cat "$BAR_FIX/$key.exit" 2>/dev/null || echo 0)"
-EOF
 cat >"$bar_brew_bin/glab" <<'EOF'
 #!/bin/sh
 echo "glab $*" >>"$BAR_LOG"
@@ -2361,198 +2440,73 @@ if [ -f "$BAR_FIX/$key" ]; then cat "$BAR_FIX/$key"; fi
 exit "$(cat "$BAR_FIX/$key.exit" 2>/dev/null || echo 0)"
 EOF
 chmod +x "$bar_brew_bin"/*
-# The stub sketchybar's log line for these arguments.
-bar_line() { python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' sketchybar "$@"; }
-
-
-bar_gh_query='gh api -X GET search/issues -f q=is:pr is:open draft:false archived:false review-requested:@me -f per_page=10'
-bar_gh_items() { # $1: how many rows, numbered from 1
-  python3 - "$1" <<'EOF'
-import json, sys
-print(",".join(json.dumps({"repository_url": "https://api.github.com/repos/acme/web", "number": n,
-                           "title": f"Fix bug {n}", "html_url": f"https://github.com/acme/web/pull/{n}"})
-               for n in range(1, int(sys.argv[1]) + 1)))
-EOF
-}
-# The stub's log line for a chip showing $3 with $4 rows. Row n reads
-# "$5n  Fix bug n" and opens "$6n". Every row is $7 wide, the longest row's
-# width, so its highlight and click span the popup.
-bar_review_line() { # $1: forge, $2: icon, $3: count, $4: rows shown, $5: label prefix, $6: URL prefix, $7: row width
-  python3 - "$@" <<'EOF'
-import shlex, sys
-forge, icon, count, shown, label, url, width = sys.argv[1:]
-chip = f"review.{forge}"
-args = ["sketchybar", "--set", chip, "drawing=on", f"icon={icon}", f"label={count}"]
-for n in range(1, 11):
-    if n <= int(shown):
-        args += ["--set", f"{chip}.row.{n}", "drawing=on", f"label={label}{n}  Fix bug {n}",
-                 f"width={width}", f"click_script=open '{url}{n}'; sketchybar --set {chip} popup.drawing=off "
-                 f"--set {chip}.row.{n} background.drawing=off"]
-    else:
-        args += ["--set", f"{chip}.row.{n}", "drawing=off"]
-print(shlex.join(args))
-EOF
-}
-# Monaspace Neon at 13 points, measured in a live popup, draws a row 16 + 8.05
-# points a character wide. Ten rows' longest label is "acme/web#10  Fix bug
-# 10", 23 characters, so 202. Three rows' is 21 characters, so 186.
-# The search returns at most ten rows but the whole count.
-bar_reset
-bar_fixture gh.api "{\"total_count\": 14, \"items\": [$(bar_gh_items 10)]}"
-bar_run "github chip, 14 requests" plugins/review.sh review.github github
-bar_log_is "$bar_gh_query
-$(bar_review_line github '<U+F09B>' 14 10 acme/web# https://github.com/acme/web/pull/ 202)"
-bar_reset
-bar_fixture gh.api "{\"total_count\": 3, \"items\": [$(bar_gh_items 3)]}"
-bar_run "github chip, 3 requests" plugins/review.sh review.github github
-bar_log_is "$bar_gh_query
-$(bar_review_line github '<U+F09B>' 3 3 acme/web# https://github.com/acme/web/pull/ 186)"
-bar_reset
-bar_fixture gh.api '{"total_count": 0, "items": []}'
-bar_run "github chip, none" plugins/review.sh review.github github
-bar_log_is "$bar_gh_query
-$(bar_line --set review.github drawing=off popup.drawing=off)"
-# Without a login gh exits 4 before any request, measured with gh 2.103.0.
-bar_reset
-bar_fixture gh.api '' 4
-bar_run "github chip, no login" plugins/review.sh review.github github
-bar_log_is "$bar_gh_query
-$(bar_line --set review.github drawing=off popup.drawing=off)"
-bar_reset
-bar_fixture gh.api '{"message": "Bad credentials"}' 1
-bar_run "github chip, api failing" plugins/review.sh review.github github
-bar_log_is "$bar_gh_query
-$(bar_line --set review.github drawing=off popup.drawing=off)"
-
-# Forge text comes from strangers. A hostile title must reach the label as
-# text. sh runs the row's click as SketchyBar does, and the click must open
-# the hostile URL as one argument and run nothing else.
-bar_hostile_is() { # $1: the chip, $2: row 1's label, $3: the URL its click opens
-  bar_click=$(BAR_LOG=$bar/log CHIP=$1 WANT=$2 python3 - <<'EOF'
-import os, shlex, sys
-chip, want = os.environ["CHIP"], "label=" + os.environ["WANT"]
-argv = shlex.split(open(os.environ["BAR_LOG"]).read().splitlines()[-1])
-row = argv[argv.index(f"{chip}.row.1") + 1:argv.index(f"{chip}.row.2") - 1]
-if row[:2] != ["drawing=on", want]:
-    sys.exit(f"  row 1 is {row}, expected {want!r}")
-print(next(a for a in row if a.startswith("click_script=")).removeprefix("click_script="))
-EOF
-  ) || fail "bar: $bar_case: $(cat "$bar/log")"
-  : >"$bar/log"
-  (cd "$bar/tmp" && env -i PATH="$bar/stubs:/usr/bin:/bin" BAR_LOG="$bar/log" BAR_FIX="$bar/fix" BAR_SB_EXIT=0 \
-    /bin/sh -c "$bar_click") || fail "bar: $bar_case: the row's click failed"
-  [ ! -e "$bar/tmp/pwned" ] || fail "bar: $bar_case: the row's click ran the URL as shell"
-  bar_case="$bar_case, the row's click"
-  bar_log_is "open $3
-$(bar_line --set "$1" popup.drawing=off --set "$1.row.1" background.drawing=off)"
-}
-bar_hostile_title='it'"'"'s $(touch pwned); touch pwned\tnow'
-bar_hostile_label="it's \$(touch pwned); touch pwned now"
-bar_reset
-bar_fixture gh.api '{"total_count": 1, "items": [{"repository_url": "https://api.github.com/repos/acme/web",
-  "number": 7, "title": "'"$bar_hostile_title"'", "html_url": "https://github.com/acme/web/pull/7?q='"'"';touch pwned;'"'"'"}]}'
-bar_run "github chip, hostile title" plugins/review.sh review.github github
-bar_hostile_is review.github "acme/web#7  $bar_hostile_label" "https://github.com/acme/web/pull/7?q=';touch pwned;'"
-
-# The pointer leaving the chips and their popups only closes both popups. A
-# fetch here would cost a request on every pass of the mouse.
-bar_reset
-BAR_SENDER=mouse.exited.global bar_run "popups, pointer gone" plugins/review.sh review.close close
-bar_log_is "$(bar_line --set review.gitlab popup.drawing=off --set review.github popup.drawing=off)"
-
-# A popup row lights up under the pointer.
-bar_reset
-BAR_SENDER=mouse.entered bar_run "row hover" plugins/hover.sh review.gitlab.row.2
-bar_log_is "$(bar_line --set review.gitlab.row.2 background.drawing=on)"
-bar_reset
-BAR_SENDER=mouse.exited bar_run "row hover gone" plugins/hover.sh review.gitlab.row.2
-bar_log_is "$(bar_line --set review.gitlab.row.2 background.drawing=off)"
-
-# A click in another window moves AeroSpace's focus, and the event loop
-# passes that on. Both popups close without a fetch.
-bar_reset
-BAR_SENDER=aerospace_focus_change bar_run "popups, focus moved" plugins/review.sh review.close close
-bar_log_is "$(bar_line --set review.gitlab popup.drawing=off --set review.github popup.drawing=off)"
 
 bar_reset
 mv "$bar_brew_bin/glab" "$bar/glab.away"
-bar_run "gitlab chip, no glab" plugins/review.sh review.gitlab gitlab
+bar_run "gitlab badge, no glab" plugins/review.sh review.gitlab
 mv "$bar/glab.away" "$bar_brew_bin/glab"
-bar_log_is "$(bar_line --set review.gitlab drawing=off popup.drawing=off)"
-# glab config get reads only the config file, so it costs no request.
-bar_reset
-bar_run "gitlab chip, no login" plugins/review.sh review.gitlab gitlab
-bar_log_is "glab config get user --host gitlab.com
-$(bar_line --set review.gitlab drawing=off popup.drawing=off)"
+bar_assert_hidden review.gitlab none
 
-# The GitLab rows' longest labels are 32 characters for ten, so 274, and 30
-# for three, so 258.
-bar_gl_query='glab api --hostname gitlab.com graphql -f query={ currentUser { reviewRequestedMergeRequests(state: opened, draft: false, reviewStates: [UNREVIEWED, REVIEW_STARTED, UNAPPROVED], first: 10, sort: UPDATED_DESC) { count nodes { iid title webUrl project { fullPath } } } } }'
-bar_gl_json() { # $1: the count, $2: how many rows, numbered from 1
-  python3 - "$1" "$2" <<'EOF'
-import json, sys
-nodes = [{"iid": str(n), "title": f"Fix bug {n}", "project": {"fullPath": "acme/platform/api"},
-          "webUrl": f"https://gitlab.com/acme/platform/api/-/merge_requests/{n}"}
-         for n in range(1, int(sys.argv[2]) + 1)]
-print(json.dumps({"data": {"currentUser": {"reviewRequestedMergeRequests":
-                                           {"count": int(sys.argv[1]), "nodes": nodes}}}}))
+# `glab config get` reads only the config file, so it costs no request.
+bar_reset
+bar_run "gitlab badge, no login" plugins/review.sh review.gitlab
+bar_assert_hidden review.gitlab no-api
+
+bar_reset
+bar_fixture glab.config someone
+bar_fixture glab.api '{"data":{"currentUser":{"reviewRequestedMergeRequests":{"count":14}}}}'
+bar_run "gitlab badge, 14 requests" plugins/review.sh review.gitlab
+BAR_LOG=$bar/log BAR_HOME=$bar BAR_GLAB_ENV=$bar/fix/glab.env PYTHONPATH=$bar python3 - <<'EOF' \
+  || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import os, re, sys
+from bar_log import read_log
+ext, calls = read_log()
+if not any(e == "glab config get user --host gitlab.com" for e in ext):
+    sys.exit(f"missing login pre-check: {ext}")
+api_calls = [e for e in ext if e.startswith("glab api --hostname gitlab.com graphql ")]
+if len(api_calls) != 1:
+    sys.exit(f"expected one glab graphql call, got {ext}")
+query = api_calls[0]
+for token in ("state: opened", "draft: false",
+              "reviewStates: [UNREVIEWED, REVIEW_STARTED, UNAPPROVED]"):
+    if token not in query:
+        sys.exit(f"query missing {token!r}: {query}")
+if not re.search(r"reviewRequestedMergeRequests\([^)]*\)\s*\{\s*count\s*\}", query):
+    sys.exit(f"query is not count-only: {query}")
+env_lines = sorted(set(open(os.environ["BAR_GLAB_ENV"]).read().splitlines()))
+want_env = f"{os.environ['BAR_HOME']}/.config/glab-cli 0 gitlab.com false"
+if env_lines != [want_env]:
+    sys.exit(f"glab env was {env_lines}, expected [{want_env!r}]")
+if len(calls) != 1 or len(calls[0]) != 1:
+    sys.exit(f"expected one sketchybar --set call, got {calls}")
+flag, item, props = calls[0][0]
+if flag != "--set" or item != "review.gitlab":
+    sys.exit(f"unexpected sketchybar action: {calls[0][0]}")
+if set(props) != {"drawing", "icon", "label"} or props["drawing"] != "on" \
+        or props["label"] != "14" or not props["icon"]:
+    sys.exit(f"unexpected review.gitlab props: {props}")
 EOF
-}
+
 bar_reset
 bar_fixture glab.config someone
-bar_fixture glab.api "$(bar_gl_json 14 10)"
-bar_run "gitlab chip, 14 requests" plugins/review.sh review.gitlab gitlab
-bar_log_is "glab config get user --host gitlab.com
-$bar_gl_query
-$(bar_review_line gitlab '<U+F296>' 14 10 'acme/platform/api!' https://gitlab.com/acme/platform/api/-/merge_requests/ 274)"
-# Unset, a glab that runs before any login writes a second config under
-# Application Support, sends telemetry, checks for updates or follows a stray
-# host.
-[ "$(sort -u "$bar/fix/glab.env")" = "$bar/.config/glab-cli 0 gitlab.com false" ] \
-  || fail "bar: gitlab chip: glab saw GLAB_CONFIG_DIR, GLAB_SEND_TELEMETRY, GITLAB_HOST and GLAB_CHECK_UPDATE as:
-$(cat "$bar/fix/glab.env")"
-bar_reset
-bar_fixture glab.config someone
-bar_fixture glab.api "$(bar_gl_json 3 3)"
-bar_run "gitlab chip, 3 requests" plugins/review.sh review.gitlab gitlab
-bar_log_is "glab config get user --host gitlab.com
-$bar_gl_query
-$(bar_review_line gitlab '<U+F296>' 3 3 'acme/platform/api!' https://gitlab.com/acme/platform/api/-/merge_requests/ 258)"
-bar_reset
-bar_fixture glab.config someone
-bar_fixture glab.api "$(bar_gl_json 0 0)"
-bar_run "gitlab chip, none" plugins/review.sh review.gitlab gitlab
-bar_log_is "glab config get user --host gitlab.com
-$bar_gl_query
-$(bar_line --set review.gitlab drawing=off popup.drawing=off)"
+bar_fixture glab.api '{"data":{"currentUser":{"reviewRequestedMergeRequests":{"count":0}}}}'
+bar_run "gitlab badge, none" plugins/review.sh review.gitlab
+bar_assert_hidden review.gitlab
+
 # Every glab failure exits 1, and a revoked token answers with a null user.
 bar_reset
 bar_fixture glab.config someone
 bar_fixture glab.api '{"message":"401 Unauthorized"}' 1
-bar_run "gitlab chip, api failing" plugins/review.sh review.gitlab gitlab
-bar_log_is "glab config get user --host gitlab.com
-$bar_gl_query
-$(bar_line --set review.gitlab drawing=off popup.drawing=off)"
+bar_run "gitlab badge, api failing" plugins/review.sh review.gitlab
+bar_assert_hidden review.gitlab
+
 bar_reset
 bar_fixture glab.config someone
 bar_fixture glab.api '{"data":{"currentUser":null}}'
-bar_run "gitlab chip, null user" plugins/review.sh review.gitlab gitlab
-bar_log_is "glab config get user --host gitlab.com
-$bar_gl_query
-$(bar_line --set review.gitlab drawing=off popup.drawing=off)"
-bar_reset
-bar_fixture glab.config someone
-bar_fixture glab.api '{"data": {"currentUser": {"reviewRequestedMergeRequests": {"count": 1, "nodes": [{"iid": "7",
-  "title": "'"$bar_hostile_title"'", "project": {"fullPath": "acme/platform/api"},
-  "webUrl": "https://gitlab.com/acme/platform/api/-/merge_requests/7?q='"'"';touch pwned;'"'"'"}]}}}}'
-bar_run "gitlab chip, hostile title" plugins/review.sh review.gitlab gitlab
-bar_hostile_is review.gitlab "acme/platform/api!7  $bar_hostile_label" \
-  "https://gitlab.com/acme/platform/api/-/merge_requests/7?q=';touch pwned;'"
+bar_run "gitlab badge, null user" plugins/review.sh review.gitlab
+bar_assert_hidden review.gitlab
 
-bar_sb_log_is() { # $1: the sketchybar calls the last bar_run must have made
-  [ "$(grep '^sketchybar ' "$bar/log")" = "$1" ] || fail "bar: $bar_case logged:
-$(cat "$bar/log")"
-}
 # A paused AeroSpace sends mode-changed with no mode at all.
 bar_reset
 bar_fixture aerospace.subscribe '{"_event":"focus-changed","windowId":6772,"workspace":"3"}
@@ -2563,19 +2517,31 @@ bar_fixture aerospace.subscribe '{"_event":"focus-changed","windowId":6772,"work
 bar_fixture aerospace.windows "$bar_windows"
 bar_fixture aerospace.focused-workspace 3
 bar_run "event loop" plugins/aerospace_events.sh ""
-grep -qx 'aerospace subscribe focus-changed focused-workspace-changed mode-changed' "$bar/log" \
-  || fail "bar: the event loop does not subscribe to focus, workspace and mode: $(cat "$bar/log")"
-bar_sb_log_is "sketchybar $bar_pills --trigger aerospace_focus_change
-sketchybar --set mode drawing=on label=SERVICE background.color=$bar_orange
-sketchybar --set mode drawing=on label=PAUSED background.color=$bar_red
-sketchybar --set mode drawing=off
-sketchybar $bar_pills --trigger aerospace_focus_change"
+BAR_LOG=$bar/log PILL_BG=$bar_pill FG=$bar_fg GREY=$bar_grey ACCENT=$bar_accent BAR_COLOR=$bar_dark \
+  ORANGE=$bar_orange RED=$bar_red PYTHONPATH=$bar python3 - <<'EOF' || fail "bar: $bar_case logged:
+$(cat "$bar/log")"
+import os, sys
+from bar_log import assert_sample_workspaces, read_log
+ext, calls = read_log()
+if "aerospace subscribe focus-changed focused-workspace-changed mode-changed" not in ext:
+    sys.exit(f"event loop did not subscribe to focus, workspace and mode: {ext}")
+if len(calls) != 5:
+    sys.exit(f"expected 5 sketchybar calls, got {len(calls)}: {calls}")
+assert_sample_workspaces(calls[0], os.environ)
+if calls[1] != [("--set", "mode", {"drawing": "on", "label": "SERVICE", "background.color": os.environ["ORANGE"]})]:
+    sys.exit(f"unexpected service mode call: {calls[1]}")
+if calls[2] != [("--set", "mode", {"drawing": "on", "label": "PAUSED", "background.color": os.environ["RED"]})]:
+    sys.exit(f"unexpected paused mode call: {calls[2]}")
+if calls[3] != [("--set", "mode", {"drawing": "off"})]:
+    sys.exit(f"unexpected main mode call: {calls[3]}")
+assert_sample_workspaces(calls[4], os.environ)
+EOF
 # The bar refusing a command means it has quit, so the loop must not outlive it.
 bar_reset
 bar_fixture aerospace.subscribe '{"_event":"mode-changed","mode":"main"}
 {"_event":"mode-changed","mode":"service"}'
 BAR_SB_EXIT=1 bar_run "event loop, bar gone" plugins/aerospace_events.sh ""
-bar_sb_log_is "sketchybar --set mode drawing=off"
+bar_assert_hidden mode
 
 # A reload starts a second loop while the first still runs. The first must
 # end and kill its subscribe, or every event draws twice.

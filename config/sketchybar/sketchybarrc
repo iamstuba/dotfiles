@@ -31,7 +31,7 @@ for ws in 1 2 3 4; do
       icon.padding_left=8 icon.padding_right=8
       label.font="sketchybar-app-font:Regular:14.0" label.padding_left=0 label.padding_right=8
       label.drawing=off background.color="$PILL_BG" background.corner_radius=6
-      background.height=24 click_script="aerospace workspace $ws")
+      background.height=24)
 done
 sketchybar "${pills[@]}" \
   --set workspace.1 update_freq=10 script="$plugins/workspaces.sh" \
@@ -45,58 +45,23 @@ sketchybar \
   --set clock update_freq=30 script="$plugins/clock.sh" \
   --add item wifi right \
   --set wifi update_freq=60 script="$plugins/wifi.sh $wifi_device" \
-    click_script="open 'x-apple.systempreferences:com.apple.wifi-settings-extension'" \
   --subscribe wifi wifi_change system_woke \
   --add item battery right \
   --set battery update_freq=120 script="$plugins/battery.sh" label.padding_left=3 \
   --subscribe battery power_source_change system_woke \
-  --add item memory right \
-  --set memory update_freq=15 script="$plugins/memory.sh" label.padding_left=3 \
-  --add item cpu right \
-  --set cpu update_freq=5 script="$plugins/cpu.sh" label.padding_left=3 \
   --add item watchdog right \
-  --set watchdog drawing=off update_freq=10 script="$plugins/watchdog.sh"
+  --set watchdog drawing=off update_freq=10 script="$plugins/watchdog.sh" \
+  --add item review.gitlab right \
+  --set review.gitlab drawing=off update_freq=120 script="$plugins/review.sh" \
+    click_script="open 'https://gitlab.com/dashboard/merge_requests'" \
+    icon.padding_left=10 label.padding_left=5 label.padding_right=10 \
+    background.color="$ITEM_BG" background.corner_radius=6 background.height=24 \
+  --subscribe review.gitlab system_woke
 
-# Added last, so they sit nearest the notch. The single quotes leave $NAME
-# for SketchyBar to expand at the click. review.sh fills the rows and gives
-# each its URL. A row lights up under the pointer. Its drawing=off comes after
-# the colour, since setting a colour turns the background on. The popup grows
-# leftwards, since the chips sit near the right edge. SketchyBar has no event
-# for a click elsewhere, so the popup closes when the pointer leaves the chips
-# and the popups. A fast pointer can slip past that, so it also closes when
-# the event loop reports that another window took focus.
-sketchybar --add event aerospace_focus_change
-for forge in gitlab github; do
-  chip=review.$forge
-  review=(--add item "$chip" right
-    --set "$chip" drawing=off update_freq=120 script="$plugins/review.sh $forge"
-      click_script='sketchybar --set $NAME popup.drawing=toggle'
-      icon.padding_left=10 label.padding_left=5 label.padding_right=10
-      background.color="$ITEM_BG" background.corner_radius=6 background.height=24
-      popup.align=right popup.background.color="$POPUP_BG"
-      popup.background.border_color="$HAIRLINE" popup.background.border_width=1
-      popup.background.corner_radius=6
-    --subscribe "$chip" system_woke)
-  for n in {1..10}; do
-    review+=(--add item "$chip.row.$n" "popup.$chip"
-      --set "$chip.row.$n" drawing=off icon.drawing=off label.padding_left=8 label.padding_right=8
-        background.color="$PILL_BG" background.corner_radius=4 background.height=24
-        background.drawing=off script="$plugins/hover.sh"
-      --subscribe "$chip.row.$n" mouse.entered mouse.exited)
-  done
-  sketchybar "${review[@]}"
-done
-# SketchyBar restarts an item's update_freq count on every run of its script,
-# for any event. A chip that took the close events would never poll while
-# focus kept changing, so a hidden item closes both popups instead.
-sketchybar --add item review.close right \
-  --set review.close drawing=off script="$plugins/review.sh close" \
-  --subscribe review.close mouse.exited.global aerospace_focus_change
-
-# Scripts don't run while the Mac sleeps, and system_woke fires before the
+# Scripts do not run while the Mac sleeps, and `system_woke` fires before the
 # unlock and often before the network, so the readouts redraw on unlock too.
 unlock=(--add event screen_unlocked com.apple.screenIsUnlocked)
-for item in workspace.1 clock wifi battery memory cpu review.gitlab review.github; do
+for item in workspace.1 clock wifi battery review.gitlab; do
   unlock+=(--subscribe "$item" screen_unlocked)
 done
 sketchybar "${unlock[@]}"
