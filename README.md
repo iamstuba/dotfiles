@@ -38,8 +38,9 @@ GitLab
 - The first `git clone` from gitlab.com asks to confirm its host key. Compare it with the [SSH fingerprints GitLab publishes for gitlab.com](https://docs.gitlab.com/user/gitlab_com/#ssh-host-keys-fingerprints) before you answer yes.
 - Run `glab auth configure-docker` once, so `docker` pulls from GitLab's container registry through glab. glab writes its credential helper to `~/.local/bin`.
 
-Containers
+Cloud and containers
 
+- Bootstrap installs the reviewed `gcloud` CLI pin from `config/gcloud.json` through `mise run setup-gcloud`. It exposes only `~/.local/bin/gcloud` and runs it with mise's Python `3.14`. Browser sign-in with `gcloud auth application-default login` and cluster access stay at first use.
 - Run `colima start` before you need Docker and `colima stop` after. Nothing starts the VM at login, and a running VM holds up to 8 GiB of RAM.
 
 Cursor CLI
@@ -100,7 +101,7 @@ and `bin/brew-packages upgrade --dry-run`. If a project defines its own
 `update:all` runs these tasks in order:
 
 1. `update:dotfiles` fast-forwards this repo on `main`.
-2. `update:tools` updates mise, refreshes its zsh completion, upgrades global tools, lists outdated herdr integrations and runs `ca:refresh`.
+2. `update:tools` updates mise, refreshes its zsh completion, upgrades global tools, lists outdated herdr integrations, runs `ca:refresh` and runs `mise run setup-gcloud -- --upgrade`.
 3. `update:apps` upgrades packages in `Brewfile` and other installed Homebrew packages, including hand installs.
 4. `update:unslop` refreshes the shared writing rules and prints the diff.
 5. Every global `post-update:*` task runs, including tasks in `~/.config/mise/conf.d`.
@@ -114,6 +115,13 @@ Routine updates leave project pins and lockfiles alone. Run `mise upgrade`
 in a project to upgrade its tools. A pull changes files behind existing
 links. Run `mise bootstrap` in the clone to add links, apply macOS defaults
 or merge agent settings. See [Rerunning](#rerunning) before doing so.
+
+`mise run setup-gcloud -- --upgrade` applies a changed reviewed pin in
+`config/gcloud.json` and keeps the previous SDK under
+`~/.local/share/gcloud/versions`. Run `bin/setup-gcloud --rollback` to
+restore the previous version. Before updating `config/gcloud.json` to a new
+`gcloud` release, verify the archive against Google's published SHA-256
+digest and wait at least seven days after its release date.
 
 After a CA rotation, run `mise run ca:refresh`. It exports the System keychain's CAs and
 updates every mise JDK, including project versions. If an import fails,
@@ -151,8 +159,8 @@ existing Git setup and runs bootstrap again. It retries a missing private
 clone only prints a warning. The installer never pulls either checkout.
 
 Run `mise bootstrap` in a prepared clone to apply the current checkout
-without the installer logins. It clears both Dock pin lists and repeats
-app setup.
+without the installer logins. It clears both Dock pin lists, repeats
+app setup and validates an active `gcloud` SDK without upgrading it.
 
 The `pre-packages` hook runs `bin/brew-packages` against `Brewfile` with
 `--no-upgrade`. It prefers Workbrew's `brew` and uses Homebrew's otherwise.
@@ -162,6 +170,11 @@ consent for a package, review it before retrying. `--yes` does not grant
 tap trust. SketchyBar and Borders build from source. Vault stays out of
 the install until both the tap and the release have approval. Keep the
 existing pin.
+
+Global tool defaults in `config/mise/config.toml` honor project pins inside
+repositories, including `.terraform-version` beside Node and Rust version
+files. Global Terraform CLI stays out of `config/mise/config.toml` until a
+release has approval.
 
 Git reads `~/.config/git/config` before `~/.gitconfig`. Later single values
 can override the identity or signing key. Run `git config --show-origin --list`
@@ -179,7 +192,7 @@ homes with external commands stubbed. It does not run live connector checks.
 
 ## Layout
 
-- `mise.toml` declares file and directory links, macOS defaults, hooks and tasks that need the clone. Bootstrap links Docker plugins between the two agent settings tasks.
+- `mise.toml` declares file and directory links, macOS defaults, hooks and tasks that need the clone. Bootstrap links Docker plugins and runs `setup-gcloud` between the two agent settings tasks.
 - `Brewfile` lists the Homebrew packages.
 - `config/mise/config.toml` holds tools, settings, environment variables, the JDK import hook and global tasks. Only the file links into `~/.config/mise/`. Local settings and `conf.d` stay beside it.
 - `config/`: mirrors `~/.config`. `home/`: mirrors `$HOME` for everything outside `~/.config`. `bin/`: scripts on PATH.
