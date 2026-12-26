@@ -3,6 +3,9 @@
 # stubbed. Live connector checks require a separate signed-in session.
 set -eu
 
+TERM=xterm-256color
+export TERM
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
@@ -15,7 +18,43 @@ mise_ceiling=$(dirname "$root")
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 ok() { printf 'ok   %s\n' "$*"; }
 
-for f in install.sh tests/smoke.sh tests/*.py bin/* home/.local/bin/*; do
+for validator in yq jq python3 mise zsh git bat delta fzf ssh cursor-agent herdr rustup; do
+  command -v "$validator" >/dev/null 2>&1 || fail "$validator is not on PATH"
+done
+for validator in /usr/bin/python3 /usr/bin/openssl /usr/bin/plutil /usr/bin/jq /opt/homebrew/bin/bash; do
+  [ -x "$validator" ] || fail "$validator is missing"
+done
+mise_bin=$(command -v mise)
+mise_dir=$(dirname "$mise_bin")
+bat_bin=$(command -v bat)
+delta_bin=$(command -v delta)
+herdr_bin=$(command -v herdr)
+cursor_agent_bin=$(command -v cursor-agent)
+# The cask links no binary onto PATH, and outside a Ghostty window the app's
+# own directory is not on it.
+ghostty_bin=$(command -v ghostty 2>/dev/null || true)
+if [ -z "$ghostty_bin" ] && [ -x /Applications/Ghostty.app/Contents/MacOS/ghostty ]; then
+  ghostty_bin=/Applications/Ghostty.app/Contents/MacOS/ghostty
+fi
+[ -n "$ghostty_bin" ] || fail "ghostty is not on PATH or in /Applications"
+# A shim would consult the caller's mise trust before it could run `jq`.
+mise_shims=${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims
+jq_bin=$(PATH=$(printf '%s\n' "$PATH" | tr : '\n' | grep -Fvx "$mise_shims" | grep -v '/mise/shims$' | paste -sd : -); command -v jq) \
+  || fail "no jq on PATH outside mise shims"
+
+# Every disposable home and fixture file lives under one temporary root.
+tmp_home=$(mktemp -d)
+trap 'rm -rf "$tmp_home"' EXIT
+
+clean_env() {
+  env -i TERM="$TERM" PATH=/usr/bin:/bin "$@"
+}
+mise_env() {
+  clean_env MISE_OFFLINE=1 MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false "$@"
+}
+
+for f in install.sh tests/smoke.sh tests/*.py bin/* home/.local/bin/* \
+         config/git/check-commit-msg config/sketchybar/colors.sh; do
   [ -f "$f" ] || continue
   case "$f:$(head -n 1 "$f")" in
     *.py:*|*python3*) /usr/bin/python3 -IB -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$f" || fail "syntax $f" ;;
@@ -24,18 +63,12 @@ for f in install.sh tests/smoke.sh tests/*.py bin/* home/.local/bin/*; do
   esac
 done
 # The zsh files carry no shebang, because they are sourced and never run.
-if command -v zsh >/dev/null 2>&1; then
-  for f in home/.zshenv config/zsh/.zshenv config/zsh/.zprofile config/zsh/.zshrc \
-           config/zsh/aliases.zsh config/zsh/functions.zsh; do
-    [ -f "$f" ] || continue
-    zsh -n "$f" || fail "syntax $f"
-  done
-fi
-ok "syntax"
-
-for validator in yq jq python3 mise zsh git bat delta cursor-agent rustup herdr; do
-  command -v "$validator" >/dev/null 2>&1 || fail "$validator is not on PATH"
+for f in home/.zshenv config/zsh/.zshenv config/zsh/.zprofile config/zsh/.zshrc \
+         config/zsh/aliases.zsh config/zsh/functions.zsh; do
+  [ -f "$f" ] || continue
+  zsh -n "$f" || fail "syntax $f"
 done
+ok "syntax"
 
 # One file at a time, and never as `yq ... | python3`. This file is sh with
 # set -eu and no pipefail, so a pipeline reports only python's status and a yq
@@ -194,17 +227,13 @@ sys.exit(1 if errs else 0)
 PY
 ok "Colima template"
 
-# HOME is a temp directory so nothing on this Mac is read as state.
-tmp_home=$(mktemp -d)
-trap 'rm -rf "$tmp_home"' EXIT
-
-out=$(HOME=$tmp_home sh bin/macos-post-defaults --dry-run) || fail "macos-post-defaults --dry-run"
+out=$(clean_env HOME="$tmp_home" sh bin/macos-post-defaults --dry-run) || fail "macos-post-defaults --dry-run"
 echo "$out" | grep -q 'persistent-apps -array' || fail "post-defaults: Dock persistent-apps write missing"
 echo "$out" | grep -q 'persistent-others -array' || fail "post-defaults: Dock persistent-others write missing"
 echo "$out" | grep -q 'MenuItemHidden -bool true' || fail "post-defaults: Spotlight MenuItemHidden write missing"
 echo "$out" | grep -q 'dict-add 64 ' || fail "post-defaults: hotkey 64 missing"
 echo "$out" | grep -q 'dict-add 65 ' || fail "post-defaults: hotkey 65 missing"
-HOME=$tmp_home sh bin/macos-post-defaults --bogus >/dev/null 2>&1 \
+clean_env HOME="$tmp_home" sh bin/macos-post-defaults --bogus >/dev/null 2>&1 \
   && fail "post-defaults: unknown argument accepted"
 ok "macos-post-defaults --dry-run"
 
@@ -217,7 +246,7 @@ chmod +x "$bp/workbrew" "$bp/homebrew"
 brew_packages() {
   bp_wb=$1 bp_hb=$2
   shift 2
-  HOME=$tmp_home DOTFILES_WORKBREW_BREW=$bp_wb DOTFILES_HOMEBREW_BREW=$bp_hb \
+  clean_env HOME="$tmp_home" DOTFILES_WORKBREW_BREW="$bp_wb" DOTFILES_HOMEBREW_BREW="$bp_hb" \
     sh bin/brew-packages "$@"
 }
 installer_line='NONINTERACTIVE=1 /bin/bash -c .*Homebrew/install'
@@ -242,13 +271,14 @@ done
 brew_packages "$bp/workbrew" "$bp/homebrew" upgrade --dry-run >/dev/null || fail "brew-packages upgrade --dry-run"
 brew_packages "$bp/missing" "$bp/missing" upgrade --dry-run >/dev/null 2>&1 \
   && fail "brew-packages upgrade with no brew succeeded"
-sh bin/brew-packages >/dev/null 2>&1 && fail "brew-packages: missing action accepted"
-DRY_RUN=1 sh bin/brew-packages install --bogus >/dev/null 2>&1 && fail "brew-packages: unknown argument accepted"
+clean_env HOME="$tmp_home" sh bin/brew-packages >/dev/null 2>&1 \
+  && fail "brew-packages: missing action accepted"
+clean_env HOME="$tmp_home" DRY_RUN=1 sh bin/brew-packages install --bogus >/dev/null 2>&1 \
+  && fail "brew-packages: unknown argument accepted"
 ok "brew-packages --dry-run"
 
 # Run the real hook with one disposable link and no macOS settings.
 hook=$(cd "$tmp_home" && pwd -P)/pre-packages
-mise_bin=$(command -v mise) || fail "mise is not on PATH"
 mkdir -p "$hook/bin" "$hook/home/.config/mise"
 cp bin/brew-packages "$hook/bin/"
 : >"$hook/Brewfile"
@@ -275,8 +305,7 @@ esac
 EOF
 chmod +x "$hook/brew"
 hook_run() {
-  (cd "$hook" && env -i HOME="$hook/home" TERM=xterm-256color PATH=/usr/bin:/bin \
-    MISE_CEILING_PATHS="${hook%/*}" MISE_OFFLINE=1 MISE_TASK_RUN_AUTO_INSTALL=false \
+  (cd "$hook" && mise_env HOME="$hook/home" MISE_CEILING_PATHS="${hook%/*}" \
     DOTFILES_WORKBREW_BREW="$hook/brew" DOTFILES_HOMEBREW_BREW="$hook/missing" \
     "$mise_bin" "$@") </dev/null >"$hook/out" 2>&1
 }
@@ -300,7 +329,7 @@ ok "one Brewfile, failed install, retry and satisfied check"
 updates=$(cd "$tmp_home" && pwd -P)/updates
 checkout="$updates/other clone"
 mkdir -p "$updates/home/.config/mise/conf.d" "$updates/bin" "$updates/project/bin" "$checkout/bin" "$checkout/home/.claude"
-env -i PATH=/usr/bin:/bin HOME="$updates/home" GIT_CONFIG_NOSYSTEM=1 git init -q -b fixture "$checkout"
+clean_env HOME="$updates/home" GIT_CONFIG_NOSYSTEM=1 git init -q -b fixture "$checkout"
 cp bin/brew-packages bin/check-cursor bin/check-claude-denies "$checkout/bin/"
 printf '%s\n' '{"permissions":{"deny":["Edit(work)"]}}' >"$checkout/home/.claude/settings.work.json"
 : >"$checkout/Brewfile"
@@ -389,12 +418,11 @@ test ! -f "$HOME/fail-gcloud"
 EOF
 chmod +x "$checkout/bin/setup-gcloud"
 update_mise() {
-  (cd "$updates/project" && env -i HOME="$updates/home" TERM=xterm-256color \
+  (cd "$updates/project" && mise_env HOME="$updates/home" \
     PATH="$updates/bin:/usr/bin:/bin" DOTFILES="$checkout" REAL_MISE="$mise_bin" \
     DOTFILES_WORKBREW_BREW="$updates/bin/brew" DOTFILES_HOMEBREW_BREW="$updates/missing" \
-    GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
-    MISE_CEILING_PATHS="$updates" MISE_OFFLINE=1 MISE_AUTO_INSTALL=false \
-    MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" "$@") </dev/null >"$updates/out" 2>&1
+    GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file MISE_CEILING_PATHS="$updates" \
+    "$mise_bin" "$@") </dev/null >"$updates/out" 2>&1
 }
 update_mise trust "$updates/project/mise.toml" || fail "update project trust: $(cat "$updates/out")"
 update_mise run update:tools && [ -f "$updates/home/reported" ] \
@@ -455,7 +483,8 @@ chmod +x "$all/stubs/mise"
 all_run=$(yq -r '.tasks."update:all".run' config/mise/config.toml) || fail "update:all has no run text"
 update_all() { # $1: the tasks whose run fails, $2: the post-update tasks
   : >"$all/log"
-  (cd "$all" && PATH=$all/stubs:/usr/bin:/bin ALL_LOG=$all/log ALL_FAIL=$1 ALL_POST=${2:-} \
+  (cd "$all" && clean_env HOME="$all" PATH="$all/stubs:/usr/bin:/bin" \
+    ALL_LOG="$all/log" ALL_FAIL="$1" ALL_POST="${2:-}" \
     /bin/sh -o errexit -c "$all_run" 2>"$all/err")
 }
 all_every='run update:dotfiles
@@ -485,9 +514,6 @@ run post-update:b" "update:all: failed: post-update:a"
 ok "update:all runs past a failure but stops on update:dotfiles"
 
 # The exporter fixes `PATH`, so shadow `security` in a disposable copy.
-for validator in /usr/bin/openssl /usr/bin/plutil /usr/bin/jq; do
-  [ -x "$validator" ] || fail "certificate checks need $validator"
-done
 kca=$(cd "$tmp_home" && pwd -P)/ca
 kca_dir=$kca/.local/share/corporate-ca
 kca_vm=$kca/.local/share/colima
@@ -509,20 +535,20 @@ STUB
 cat bin/keychain-ca >>"$kca/bin/keychain-ca"
 printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=CA:TRUE\n' >"$kca/req.cnf"
 for cert in system first second; do
-  HOME="$kca" /usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$kca/$cert.pem" \
+  clean_env HOME="$kca" /usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$kca/$cert.pem" \
     -config "$kca/req.cnf" -subj "/CN=$cert" -days 1 2>"$kca/err" \
     || fail "openssl could not create $cert: $(cat "$kca/err")"
 done
-kca_run() {
-  (cd "$kca" && env -i HOME="$kca" TERM=xterm-256color PATH=/usr/bin:/bin DOTFILES="$kca" \
-    COLIMA_HOME="$kca_vm" "$@") >"$kca/out" 2>&1
+kca_exec() {
+  kca_runner=$1
+  shift
+  (cd "$kca" && "$kca_runner" HOME="$kca" DOTFILES="$kca" COLIMA_HOME="$kca_vm" "$@") >"$kca/out" 2>&1
 }
+kca_run() { kca_exec clean_env "$@"; }
 kca_export() { kca_run sh bin/keychain-ca export; }
-kca_mise=$(command -v mise) || fail "ca:refresh needs mise"
 ln -s "$root/config/mise/config.toml" "$kca/.config/mise/config.toml"
 kca_mise_run() {
-  kca_run MISE_CEILING_PATHS="$kca" MISE_DATA_DIR="$kca/data" MISE_OFFLINE=1 \
-    MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false "$kca_mise" "$@"
+  kca_exec mise_env MISE_CEILING_PATHS="$kca" MISE_DATA_DIR="$kca/data" "$mise_bin" "$@"
 }
 kca_files() {
   cmp "$kca/$1.pem" "$kca_dir/extra.pem" || fail "wrong extra CAs after $1"
@@ -633,8 +659,6 @@ ok "certificate rotation, JDK refresh and removal"
 # has to get `gh` and `glab` through brew.
 # The git section probes these homes, so the path is physical for the reason
 # it gives there.
-command -v git >/dev/null || fail "setup-git needs Git"
-[ -x /usr/bin/python3 ] || fail "setup-git needs the Command Line Tools Python"
 sg=$(cd "$tmp_home" && pwd -P)/setup-git
 mkdir -p "$sg/stubs" "$sg/brew-tools"
 cat >"$sg/brew-tools/gh" <<'EOF'
@@ -849,8 +873,8 @@ sg_run() { # $1: case name, then NAME=value pairs and setup-git's arguments
   c=$sg/$1
   shift
   : >"$c/log"
-  # env -i keeps the caller's DRY_RUN, GIT_* and XDG_* out of the run.
-  (cd "$c" && env -i PATH="$sg/stubs:$sg/brew-tools:/usr/bin:/bin" HOME="$c/home" SG_LOG="$c/log" SG_STATE="$c/state" \
+  # `clean_env` keeps the caller's `DRY_RUN`, `GIT_*` and `XDG_*` out of the run.
+  (cd "$c" && clean_env PATH="$sg/stubs:$sg/brew-tools:/usr/bin:/bin" HOME="$c/home" SG_LOG="$c/log" SG_STATE="$c/state" \
     DOTFILES="$c/no-clone" GIT_CONFIG_NOSYSTEM=1 "$@" </dev/null >"$c/out" 2>&1)
 }
 sg_install() { # $1: case name, then NAME=value pairs
@@ -858,7 +882,7 @@ sg_install() { # $1: case name, then NAME=value pairs
   shift
   : >"$c/log"
   : >"$c/state/trusted"
-  (cd "$c" && env -i TERM=xterm-256color GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
+  (cd "$c" && clean_env GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
     PATH="$sg/install-stubs:$sg/stubs:/usr/bin:/bin" HOME="$c/home" SG_LOG="$c/log" \
     SG="$sg" SG_OUT="$c/out" SG_STATE="$c/state" DOTFILES="$c/clone" \
     DOTFILES_WORKBREW_BREW="$c/workbrew/bin/brew" DOTFILES_HOMEBREW_BREW="$c/homebrew/bin/brew" "$@" \
@@ -952,14 +976,17 @@ ok "setup-git, a refused GitLab upload"
 
 # The commit-msg hook in config/git/config, through a real commit in a repo
 # whose own hooksPath is husky's, so both hooks must run.
-cm=$(mktemp -d)
+cm=$tmp_home/commit-msg
 mkdir -p "$cm/home/.config" "$cm/repo/.husky"
 ln -s "$root/config/git" "$cm/home/.config/git"
 printf '[include]\n\tpath = %s\n[user]\n\tname = t\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n' \
   "$root/config/git/config" >"$cm/gitconfig"
 printf '#!/bin/sh\necho husky >>"%s"\n' "$cm/husky-log" >"$cm/repo/.husky/commit-msg"
 chmod +x "$cm/repo/.husky/commit-msg"
-cm_git() { HOME="$cm/home" GIT_CONFIG_GLOBAL="$cm/gitconfig" git -C "$cm/repo" "$@"; }
+cm_git() {
+  clean_env HOME="$cm/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$cm/gitconfig" \
+    git -C "$cm/repo" "$@"
+}
 cm_git init -q
 cm_git config core.hooksPath .husky
 cm_git commit -q --allow-empty -m 'subject
@@ -970,13 +997,14 @@ cm_git commit -q --allow-empty -m 'subject
 body' || fail "commit-msg refused a blank second line"
 cm_git commit -q --allow-empty -m 'one line' || fail "commit-msg refused a one-line message"
 printf 'subject\n# ------------------------ >8 ------------------------\ndiff --git a/x b/x\n' >"$cm/verbose"
-sh "$root/config/git/check-commit-msg" "$cm/verbose" || fail "commit-msg read the commit.verbose diff as the message"
+clean_env HOME="$cm/home" GIT_CONFIG_NOSYSTEM=1 \
+  sh "$root/config/git/check-commit-msg" "$cm/verbose" \
+  || fail "commit-msg read the commit.verbose diff as the message"
 [ "$(grep -c husky "$cm/husky-log")" = 3 ] || fail "the repo's own commit-msg hook did not run beside it"
-rm -rf "$cm"
 ok "commit-msg hook"
 
 # Installer cases use an empty home unless they retry a previous run.
-sg_git() { env -i PATH=/usr/bin:/bin HOME="$sg" GIT_CONFIG_NOSYSTEM=1 git -C "$@"; }
+sg_git() { clean_env HOME="$sg" GIT_CONFIG_NOSYSTEM=1 git -C "$@"; }
 sg_git "$sg/source" init -q
 sg_git "$sg/source" add .
 sg_git "$sg/source" -c user.name=Test -c user.email="$work_mail" commit -qm fixture
@@ -1076,304 +1104,288 @@ ok "installer reuses Git setup and retries only the missing tracker after SSH se
 # The shell, started for real. Grepping a config file for the line that was
 # supposed to set something proves a string is present; `setopt` in a loaded
 # shell proves the option is on.
-if command -v zsh >/dev/null 2>&1; then
-  zsh_home=$(mktemp -d)
-  zsh_err=$(mktemp)
-  trap 'rm -rf "$tmp_home" "$zsh_home" "$zsh_err"' EXIT
-  mkdir -p "$zsh_home/.config"
-  # Exactly what bootstrap links, so .zshenv resolves DOTFILES through a symlink.
-  ln -s "$root/home/.zshenv" "$zsh_home/.zshenv"
-  ln -s "$root/config/zsh" "$zsh_home/.config/zsh"
+zsh_home=$tmp_home/zsh-home
+zsh_err=$tmp_home/zsh.err
+mkdir -p "$zsh_home/.config"
+# Exactly what bootstrap links, so .zshenv resolves DOTFILES through a symlink.
+ln -s "$root/home/.zshenv" "$zsh_home/.zshenv"
+ln -s "$root/config/zsh" "$zsh_home/.config/zsh"
 
-  # And what bootstrap trusts. .zshrc activates mise, the suite runs from the
-  # repo root, and an untrusted config there costs three stderr lines that the
-  # rule below fails on: the named trust warning, plus one `migrate: error
-  # parsing config file` per mise invocation, which is the same cause and not
-  # a second one. install.sh runs mise trust against the real HOME, so granting
-  # it here is the probe matching a bootstrapped Mac rather than filtering mise
-  # out of the stderr rule.
-  #
-  # Trust is the one thing this probe writes, and MISE_STATE_DIR outranks both
-  # HOME and an inherited XDG_STATE_HOME, so it is pinned into the temp HOME
-  # rather than left to whoever ran `mise run check`.
-  mise_state=$zsh_home/.local/state/mise
-  if command -v mise >/dev/null 2>&1; then
-    # This shell loads only the repo file.
-    trust_out=$(HOME=$zsh_home MISE_STATE_DIR=$mise_state MISE_CEILING_PATHS=$mise_ceiling \
-      mise trust "$root/mise.toml" 2>&1) \
-      || fail "mise trust failed against the probe's HOME: $trust_out"
-  fi
+# And what bootstrap trusts. .zshrc activates mise, the suite runs from the
+# repo root, and an untrusted config there costs three stderr lines that the
+# rule below fails on: the named trust warning, plus one `migrate: error
+# parsing config file` per mise invocation, which is the same cause and not
+# a second one. install.sh runs mise trust against the real HOME, so granting
+# it here is the probe matching a bootstrapped Mac rather than filtering mise
+# out of the stderr rule.
+#
+# Trust is the one thing this probe writes, and MISE_STATE_DIR outranks both
+# HOME and an inherited XDG_STATE_HOME, so it is pinned into the temp HOME
+# rather than left to whoever ran `mise run check`.
+mise_state=$zsh_home/.local/state/mise
+# This shell loads only the repo file.
+trust_out=$(mise_env HOME="$zsh_home" MISE_STATE_DIR="$mise_state" MISE_CEILING_PATHS="$mise_ceiling" \
+  "$mise_bin" trust "$root/mise.toml" 2>&1) \
+  || fail "mise trust failed against the probe's HOME: $trust_out"
 
-  # ZDOTDIR points into tracked space, so a shell that writes under it dirties
-  # the working tree. Compared before against after rather than required
-  # empty, so the check still means something with work in progress.
-  before=$(git -C "$root" status --porcelain 2>/dev/null || true)
+# ZDOTDIR points into tracked space, so a shell that writes under it dirties
+# the working tree. Compared before against after rather than required
+# empty, so the check still means something with work in progress.
+before=$(clean_env HOME="$zsh_home" GIT_CONFIG_NOSYSTEM=1 git -C "$root" status --porcelain 2>/dev/null || true)
 
-  # ZDOTDIR is unset for the probe. A shell inherits it from whoever runs
-  # `mise run check`, and zsh reads $ZDOTDIR/.zshenv in preference to
-  # $HOME/.zshenv, so leaving it set tests the caller's install, not this one.
-  # MISE_STATE_DIR is pinned for the same reason: the mise this shell activates
-  # has to read the trust granted above and not the caller's. The ceiling stops
-  # it finding the caller's global config by searching the clone's parents.
-  #
-  # The caller's mise tool directories and shims come off PATH for the same
-  # reason. This shell's mise reads no config that names those tools, so a shim
-  # found on PATH errors on stderr the moment .zshrc runs it.
-  #
-  # The output is cut into labelled sections, so an alias cannot satisfy an
-  # assertion meant for a key binding.
-  mise_data=${MISE_DATA_DIR:-$HOME/.local/share/mise}
-  probe_path=$(printf '%s\n' "$PATH" | tr : '\n' | grep -v "^$mise_data/" | paste -sd : -)
-  # Pin TERM so an inherited TERM=dumb does not make Starship write to stderr.
-  out=$(unset ZDOTDIR; TERM=xterm-256color PATH=$probe_path HOME=$zsh_home MISE_STATE_DIR=$mise_state MISE_CEILING_PATHS=$mise_ceiling zsh -i -c '
-    echo "### env";       printenv
-    echo "### histfile";  echo "HISTFILE=$HISTFILE"
-    # Physical, because ZDOTDIR reaches the repo through a symlink and the
-    # literal path looks like it is under $HOME either way.
-    echo "HISTDIR=$(cd ${HISTFILE:h} && pwd -P)"
-    echo "### path";      print -l $path
-    echo "### widgets";   zle -l
-    echo "### alias";     alias
-    echo "### functions"; functions +
-  ' 2>"$zsh_err") || fail "interactive zsh exited non-zero"
-  if [ -s "$zsh_err" ]; then
-    cat "$zsh_err" >&2
-    fail "interactive zsh wrote to stderr; a guard is missing"
-  fi
-
-  after=$(git -C "$root" status --porcelain 2>/dev/null || true)
-  [ "$before" = "$after" ] || fail "a shell load changed the working tree"
-
-  # One labelled block of the probe output. printf, not echo: the lpath alias
-  # body contains a literal backslash-n, and echo turns it into a real newline
-  # and splits the line in two.
-  section() {
-    printf '%s\n' "$out" | awk -v want="### $1" '$0 == want { f = 1; next } /^### / { f = 0 } f'
-  }
-  want() {  # section-name pattern message
-    section "$1" | grep -q -- "$2" || fail "shell: $3"
-  }
-  deny() {
-    section "$1" | grep -q -- "$2" && fail "shell: $3"
-    return 0
-  }
-
-  for var in XDG_CONFIG_HOME ZDOTDIR EDITOR GIT_EDITOR RIPGREP_CONFIG_PATH \
-             BAT_THEME; do
-    want env "^$var=" "$var is not exported"
-  done
-  # aube's switches and editor exports come from .zshenv alone. Scripts and
-  # apps start zsh without -i, so mise is not activated there. The shell runs
-  # under env -i, so nothing the caller exported can pass this.
-  nonint_env=$(env -i HOME="$zsh_home" PATH=/usr/bin:/bin zsh -c 'printenv' 2>&1) \
-    || fail "shell: a non-interactive zsh exited non-zero: $nonint_env"
-  aube_env=$(printf '%s\n' "$nonint_env" | grep '^AUBE_') || true
-  [ "$aube_env" = AUBE_DISABLE_SPECULATIVE_TLS=1 ] \
-    || fail "shell: a non-interactive zsh has aube env '$aube_env', not AUBE_DISABLE_SPECULATIVE_TLS=1 alone"
-  for kv in 'EDITOR=nvim' 'GIT_EDITOR=nvim'; do
-    printf '%s\n' "$nonint_env" | grep -qxF -- "$kv" \
-      || fail "shell: a non-interactive zsh does not export $kv"
-  done
-  want path "^$root/bin$" "\$DOTFILES/bin is not on PATH"
-  want path "^$zsh_home/.local/bin$" "~/.local/bin is not on PATH"
-
-  deny histfile "^HISTDIR=$root" "HISTFILE resolves into the repo"
-  want histfile "^HISTFILE=$zsh_home/" "HISTFILE is not under \$HOME"
-  # The compdump is the other half of the same trap, reached through the symlink.
-  for stray in .zsh_history .zcompdump; do
-    [ -e "$root/config/zsh/$stray" ] && fail "shell: a load left $stray in tracked space"
-  done
-
-  # The three brew plugins, each proved by something it defines rather than by
-  # a binding pointing at it. No guard: a brew phase that failed partway is the
-  # fresh-Mac state this is here to catch, so absence has to fail.
-  want widgets '^autosuggest-accept ' "zsh-autosuggestions did not load"
-  want widgets '^fzf-tab-complete$' "fzf-tab did not load"
-  # Syntax highlighting names no widget of its own; it wraps the ones already
-  # bound. _zsh_highlight is the entry point its README tells integrators to use.
-  want functions '^_zsh_highlight$' "zsh-syntax-highlighting did not load"
-
-  cursor_args=$(PATH=/usr/bin:/bin zsh -fc '
-    source config/zsh/aliases.zsh
-    (( ! $+aliases[ca] && ! $+aliases[cn] )) || exit 1
-    hash cursor-agent=/bin/echo
-    source config/zsh/aliases.zsh
-    eval "ca --plan && cn --resume"
-  ') || fail "shell: Cursor aliases must load only when cursor-agent is available"
-  [ "$cursor_args" = '--model gpt-6.3-astra[context=1m,reasoning=high,fast=false] --plan
---model gemini-4-neon[context=1m,reasoning_effort=high] --resume' ] \
-    || fail "shell: unexpected Cursor arguments: $cursor_args"
-
-  # Every alias the shell defines must be one this repo wrote or one zsh ships.
-  # An allowlist rather than a denylist of employer names, so it catches a leak
-  # this test was never told to look for, and so no employer is named here.
-  zsh -f -i -c 'alias' 2>/dev/null | cut -d= -f1 > "$zsh_home/allowed"
-  sed -n 's/^[[:space:]]*alias \([^=]*\)=.*/\1/p' "$root/config/zsh/aliases.zsh" >> "$zsh_home/allowed"
-  sort -u -o "$zsh_home/allowed" "$zsh_home/allowed"
-  section alias | cut -d= -f1 | sort -u > "$zsh_home/loaded"
-  unexpected=$(comm -23 "$zsh_home/loaded" "$zsh_home/allowed")
-  [ -z "$unexpected" ] || fail "shell: aliases not in the tracked file: $(echo $unexpected)"
-
-  # An allowed alias can still carry a work path or a work host in its body.
-  deny alias '/Users/\|[a-z0-9-]\{2,\}\.\(com\|io\|dev\|net\|org\)' \
-    "an alias body carries a personal path or a remote host"
-
-  # .zprofile runs for login shells only, so a non-login probe never reads it.
-  # macOS /etc/zprofile runs path_helper first and appends what .zshenv set
-  # behind /usr/bin, which is the order .zprofile exists to correct.
-  # PATH is scrubbed to the system minimum first. Inheriting this shell's PATH
-  # would put Homebrew there already and the next assertion could never fail.
-  login=$(unset ZDOTDIR; TERM=xterm-256color HOME=$zsh_home PATH=/usr/bin:/bin zsh -l -i -c 'print -l $path' 2>/dev/null) \
-    || fail "login zsh exited non-zero"
-  # Position, not presence. A Mac that once had Homebrew installed by hand
-  # keeps /etc/paths.d/homebrew, so path_helper supplies /opt/homebrew/bin on
-  # its own and a presence check can never fail. Only .zprofile's line puts it
-  # ahead of /usr/local/bin.
-  at() {
-    printf '%s\n' "$login" | grep -n -x -- "$1" | head -1 | cut -d: -f1
-  }
-  brew_at=$(at /opt/homebrew/bin); local_at=$(at /usr/local/bin)
-  repo_at=$(at "$root/bin"); usr_at=$(at /usr/bin)
-  [ -n "$brew_at" ] && [ -n "$local_at" ] && [ "$brew_at" -lt "$local_at" ] \
-    || fail "shell: .zprofile did not put Homebrew ahead of /usr/local/bin"
-  [ -n "$repo_at" ] && [ -n "$usr_at" ] && [ "$repo_at" -lt "$usr_at" ] \
-    || fail "shell: a login shell puts \$DOTFILES/bin behind /usr/bin"
-
-  fzf_opts=$(section env | sed -n 's/^FZF_DEFAULT_OPTS=//p')
-  [ -n "$fzf_opts" ] || fail "shell: FZF_DEFAULT_OPTS is not exported"
-  fzf_out=$(printf 'alpha.txt\ntotal.txt\n' | env -i PATH="$probe_path" FZF_DEFAULT_OPTS="$fzf_opts" fzf --filter=tot 2>&1) \
-    || fail "shell: fzf rejects FZF_DEFAULT_OPTS: $fzf_out"
-  [ "$fzf_out" = total.txt ] \
-    || fail "shell: fzf --filter=tot returned '$fzf_out', expected total.txt"
-
-  ok "interactive zsh"
-else
-  printf 'skip interactive zsh: zsh is not on PATH\n'
+# Run under `mise_env` so `ZDOTDIR` and caller exports, such as
+# `XDG_CONFIG_HOME`, `EDITOR`, `BAT_THEME` and `FZF_DEFAULT_OPTS`, never leak
+# into the shell. `MISE_STATE_DIR` is pinned so the activated `mise` reads the
+# trust granted above, and the ceiling stops it finding the caller's global
+# config by searching the clone's parents.
+#
+# An explicit clean `PATH` carries `mise`'s directory, Homebrew and system
+# binaries with no caller shims. This shell's `mise` reads no config that names
+# those tools, so a shim found on `PATH` errors on stderr the moment `.zshrc`
+# runs it.
+#
+# The output is cut into labelled sections, so an alias cannot satisfy an
+# assertion meant for a key binding.
+probe_path=$mise_dir:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+out=$(mise_env PATH="$probe_path" HOME="$zsh_home" MISE_STATE_DIR="$mise_state" \
+  MISE_CEILING_PATHS="$mise_ceiling" zsh -i -c '
+  echo "### env";       printenv
+  echo "### histfile";  echo "HISTFILE=$HISTFILE"
+  # Physical, because ZDOTDIR reaches the repo through a symlink and the
+  # literal path looks like it is under $HOME either way.
+  echo "HISTDIR=$(cd ${HISTFILE:h} && pwd -P)"
+  echo "### path";      print -l $path
+  echo "### widgets";   zle -l
+  echo "### alias";     alias
+  echo "### functions"; functions +
+' 2>"$zsh_err") || fail "interactive zsh exited non-zero"
+if [ -s "$zsh_err" ]; then
+  cat "$zsh_err" >&2
+  fail "interactive zsh wrote to stderr; a guard is missing"
 fi
+
+after=$(clean_env HOME="$zsh_home" GIT_CONFIG_NOSYSTEM=1 git -C "$root" status --porcelain 2>/dev/null || true)
+[ "$before" = "$after" ] || fail "a shell load changed the working tree"
+
+# One labelled block of the probe output. printf, not echo: the lpath alias
+# body contains a literal backslash-n, and echo turns it into a real newline
+# and splits the line in two.
+section() {
+  printf '%s\n' "$out" | awk -v want="### $1" '$0 == want { f = 1; next } /^### / { f = 0 } f'
+}
+want() {  # section-name pattern message
+  section "$1" | grep -q -- "$2" || fail "shell: $3"
+}
+deny() {
+  section "$1" | grep -q -- "$2" && fail "shell: $3"
+  return 0
+}
+
+for var in XDG_CONFIG_HOME ZDOTDIR EDITOR GIT_EDITOR RIPGREP_CONFIG_PATH \
+           BAT_THEME; do
+  want env "^$var=" "$var is not exported"
+done
+# aube's switches and editor exports come from .zshenv alone. Scripts and
+# apps start zsh without -i, so mise is not activated there. The shell runs
+# under env -i, so nothing the caller exported can pass this.
+nonint_env=$(clean_env HOME="$zsh_home" zsh -c 'printenv' 2>&1) \
+  || fail "shell: a non-interactive zsh exited non-zero: $nonint_env"
+aube_env=$(printf '%s\n' "$nonint_env" | grep '^AUBE_') || true
+[ "$aube_env" = AUBE_DISABLE_SPECULATIVE_TLS=1 ] \
+  || fail "shell: a non-interactive zsh has aube env '$aube_env', not AUBE_DISABLE_SPECULATIVE_TLS=1 alone"
+for kv in 'EDITOR=nvim' 'GIT_EDITOR=nvim'; do
+  printf '%s\n' "$nonint_env" | grep -qxF -- "$kv" \
+    || fail "shell: a non-interactive zsh does not export $kv"
+done
+want path "^$root/bin$" "\$DOTFILES/bin is not on PATH"
+want path "^$zsh_home/.local/bin$" "~/.local/bin is not on PATH"
+
+deny histfile "^HISTDIR=$root" "HISTFILE resolves into the repo"
+want histfile "^HISTFILE=$zsh_home/" "HISTFILE is not under \$HOME"
+# The compdump is the other half of the same trap, reached through the symlink.
+for stray in .zsh_history .zcompdump; do
+  [ -e "$root/config/zsh/$stray" ] && fail "shell: a load left $stray in tracked space"
+done
+
+# The three brew plugins, each proved by something it defines rather than by
+# a binding pointing at it. No guard: a brew phase that failed partway is the
+# fresh-Mac state this is here to catch, so absence has to fail.
+want widgets '^autosuggest-accept ' "zsh-autosuggestions did not load"
+want widgets '^fzf-tab-complete$' "fzf-tab did not load"
+# Syntax highlighting names no widget of its own; it wraps the ones already
+# bound. _zsh_highlight is the entry point its README tells integrators to use.
+want functions '^_zsh_highlight$' "zsh-syntax-highlighting did not load"
+
+cursor_args=$(clean_env HOME="$zsh_home" zsh -fc '
+  source config/zsh/aliases.zsh
+  (( ! $+aliases[ca] && ! $+aliases[cn] )) || exit 1
+  hash cursor-agent=/bin/echo
+  source config/zsh/aliases.zsh
+  eval "ca --plan && cn --resume"
+') || fail "shell: Cursor aliases must load only when cursor-agent is available"
+[ "$cursor_args" = '--model gpt-6.3-astra[context=1m,reasoning=high,fast=false] --plan
+--model gemini-4-neon[context=1m,reasoning_effort=high] --resume' ] \
+  || fail "shell: unexpected Cursor arguments: $cursor_args"
+
+# Every alias the shell defines must be one this repo wrote or one zsh ships.
+# An allowlist rather than a denylist of employer names, so it catches a leak
+# this test was never told to look for, and so no employer is named here.
+clean_env HOME="$zsh_home" zsh -f -i -c 'alias' 2>/dev/null | cut -d= -f1 > "$zsh_home/allowed"
+sed -n 's/^[[:space:]]*alias \([^=]*\)=.*/\1/p' "$root/config/zsh/aliases.zsh" >> "$zsh_home/allowed"
+sort -u -o "$zsh_home/allowed" "$zsh_home/allowed"
+section alias | cut -d= -f1 | sort -u > "$zsh_home/loaded"
+unexpected=$(comm -23 "$zsh_home/loaded" "$zsh_home/allowed")
+[ -z "$unexpected" ] || fail "shell: aliases not in the tracked file: $(echo $unexpected)"
+
+# An allowed alias can still carry a work path or a work host in its body.
+deny alias '/Users/\|[a-z0-9-]\{2,\}\.\(com\|io\|dev\|net\|org\)' \
+  "an alias body carries a personal path or a remote host"
+
+# .zprofile runs for login shells only, so a non-login probe never reads it.
+# macOS /etc/zprofile runs path_helper first and appends what .zshenv set
+# behind /usr/bin, which is the order .zprofile exists to correct.
+# PATH is scrubbed to the system minimum first. Inheriting this shell's PATH
+# would put Homebrew there already and the next assertion could never fail.
+login=$(mise_env HOME="$zsh_home" MISE_STATE_DIR="$mise_state" \
+  MISE_CEILING_PATHS="$mise_ceiling" zsh -l -i -c 'print -l $path' 2>/dev/null) \
+  || fail "login zsh exited non-zero"
+# Position, not presence. A Mac that once had Homebrew installed by hand
+# keeps /etc/paths.d/homebrew, so path_helper supplies /opt/homebrew/bin on
+# its own and a presence check can never fail. Only .zprofile's line puts it
+# ahead of /usr/local/bin.
+at() {
+  printf '%s\n' "$login" | grep -n -x -- "$1" | head -1 | cut -d: -f1
+}
+brew_at=$(at /opt/homebrew/bin); local_at=$(at /usr/local/bin)
+repo_at=$(at "$root/bin"); usr_at=$(at /usr/bin)
+[ -n "$brew_at" ] && [ -n "$local_at" ] && [ "$brew_at" -lt "$local_at" ] \
+  || fail "shell: .zprofile did not put Homebrew ahead of /usr/local/bin"
+[ -n "$repo_at" ] && [ -n "$usr_at" ] && [ "$repo_at" -lt "$usr_at" ] \
+  || fail "shell: a login shell puts \$DOTFILES/bin behind /usr/bin"
+
+fzf_opts=$(section env | sed -n 's/^FZF_DEFAULT_OPTS=//p')
+[ -n "$fzf_opts" ] || fail "shell: FZF_DEFAULT_OPTS is not exported"
+fzf_out=$(printf 'alpha.txt\ntotal.txt\n' | clean_env HOME="$zsh_home" PATH="$probe_path" FZF_DEFAULT_OPTS="$fzf_opts" fzf --filter=tot 2>&1) \
+  || fail "shell: fzf rejects FZF_DEFAULT_OPTS: $fzf_out"
+[ "$fzf_out" = total.txt ] \
+  || fail "shell: fzf --filter=tot returned '$fzf_out', expected total.txt"
+
+ok "interactive zsh"
 
 # Git, asked rather than grepped. That config/git/config contains the string
 # `gpg.format` proves only that this commit wrote it. Whether git reads the
 # file through the symlink, whether the include fires and whether the profile
 # pattern matches are the three things that actually break.
-if command -v git >/dev/null 2>&1; then
-  # Git matches profile paths against the physical path under `/private/var`.
-  git_home=$sg/fresh/home
-  mkdir -p "$git_home/.config" "$git_home/Work/repo" "$git_home/Personal/repo" "$git_home/Other/repo" "$git_home/LATER/repo"
-  ln -s "$root/config/git" "$git_home/.config/git"
+# Git matches profile paths against the physical path under `/private/var`.
+git_home=$sg/fresh/home
+mkdir -p "$git_home/.config" "$git_home/Work/repo" "$git_home/Personal/repo" "$git_home/Other/repo" "$git_home/LATER/repo"
+ln -s "$root/config/git" "$git_home/.config/git"
 
-  # Keep the caller's Git and XDG settings out of the answers.
-  git_at() { # $1: the HOME to run in, then git's arguments
-    # cd out of the repo first. The smoke test runs from $root, and a git that
-    # starts there reads this repo's .git/config too, so one `git config --local
-    # user.name` here would answer for the tracked file and pass.
-    (home=$1
-     shift
-     cd "$home"
-     env -i HOME="$home" PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 git "$@")
-  }
-  git_probe() { git_at "$git_home" "$@"; }
+# Keep the caller's Git and XDG settings out of the answers.
+git_at() { # $1: the HOME to run in, then git's arguments
+  # cd out of the repo first. The smoke test runs from $root, and a git that
+  # starts there reads this repo's .git/config too, so one `git config --local
+  # user.name` here would answer for the tracked file and pass.
+  (home=$1
+   shift
+   cd "$home"
+   clean_env HOME="$home" GIT_CONFIG_NOSYSTEM=1 git "$@")
+}
+git_probe() { git_at "$git_home" "$@"; }
 
-  resolved=$(git_probe config --list) || fail "git: config --list failed under the temp HOME"
-  for kv in \
-    'gpg.format=ssh' \
-    'credential.https://github.com.helper=!gh auth git-credential' \
-    'core.pager=delta' \
-    'interactive.difffilter=delta --color-only' \
-    'user.name=Test Person' \
-    "user.email=$work_mail" \
-    'commit.gpgsign=true'
-  do
-    printf '%s\n' "$resolved" | grep -qxF -- "$kv" || fail "git: $kv did not resolve"
-  done
+resolved=$(git_probe config --list) || fail "git: config --list failed under the temp HOME"
+for kv in \
+  'gpg.format=ssh' \
+  'credential.https://github.com.helper=!gh auth git-credential' \
+  'core.pager=delta' \
+  'interactive.difffilter=delta --color-only' \
+  'user.name=Test Person' \
+  "user.email=$work_mail" \
+  'commit.gpgsign=true'
+do
+  printf '%s\n' "$resolved" | grep -qxF -- "$kv" || fail "git: $kv did not resolve"
+done
 
-  # Identity reaching git is half of it; reaching it from the untracked file is
-  # the other half. --show-origin names the file that won.
-  git_probe config --show-origin --get user.name | grep -q '\.gitconfig-local' \
-    || fail "git: user.name does not come from ~/.gitconfig-local"
-  git_probe config --get core.editor >/dev/null 2>&1 \
-    && fail "git: core.editor is set; GIT_EDITOR in .zshenv is the one place the editor is named"
+# Identity reaching git is half of it; reaching it from the untracked file is
+# the other half. --show-origin names the file that won.
+git_probe config --show-origin --get user.name | grep -q '\.gitconfig-local' \
+  || fail "git: user.name does not come from ~/.gitconfig-local"
+git_probe config --get core.editor >/dev/null 2>&1 \
+  && fail "git: core.editor is set; GIT_EDITOR in .zshenv is the one place the editor is named"
 
-  # Profiles, inside real repositories. Nothing else exercises the trailing
-  # slash in `gitdir/i:~/Work/`, which is what makes it match subdirectories.
-  # --show-origin puts a tab between the file and the value.
-  tab=$(printf '\t')
-  identity_is() { # $1: home, $2: repo under it, $3: email, $4: signing key name, $5: the file that wins
-    git_at "$1" -C "$1/$2" init -q || fail "git: init failed in ~/$2"
-    got=$(git_at "$1" -C "$1/$2" config --show-origin --get user.email || true)
-    [ "$got" = "file:$1/$5$tab$3" ] \
-      || fail "git: ~/$2 under $1 resolves user.email to ${got:-nothing}, not $3 from ~/$5"
-    got=$(git_at "$1" -C "$1/$2" config --show-origin --get user.signingkey || true)
-    [ "$got" = "file:$1/$5$tab$1/.ssh/$4.pub" ] \
-      || fail "git: ~/$2 under $1 resolves user.signingkey to ${got:-nothing}, not ~/.ssh/$4.pub from ~/$5"
-    [ "$(git_at "$1" -C "$1/$2" config gpg.format)" = ssh ] &&
-      [ "$(git_at "$1" -C "$1/$2" config --bool commit.gpgsign)" = true ] \
-      || fail "git: SSH signing is not enabled in ~/$2"
-  }
-  identity_is "$git_home" Work/repo "w$mail_domain" id_ed25519_gitlab .gitconfig-work
-  identity_is "$git_home" Personal/repo "p$mail_domain" id_ed25519_github .gitconfig-personal
-  identity_is "$git_home" LATER/repo "l$mail_domain" id_ed25519_github .gitconfig-later
-  identity_is "$git_home" Other/repo "$work_mail" id_ed25519_gitlab .gitconfig-local
+# Profiles, inside real repositories. Nothing else exercises the trailing
+# slash in `gitdir/i:~/Work/`, which is what makes it match subdirectories.
+# --show-origin puts a tab between the file and the value.
+tab=$(printf '\t')
+identity_is() { # $1: home, $2: repo under it, $3: email, $4: signing key name, $5: the file that wins
+  git_at "$1" -C "$1/$2" init -q || fail "git: init failed in ~/$2"
+  got=$(git_at "$1" -C "$1/$2" config --show-origin --get user.email || true)
+  [ "$got" = "file:$1/$5$tab$3" ] \
+    || fail "git: ~/$2 under $1 resolves user.email to ${got:-nothing}, not $3 from ~/$5"
+  got=$(git_at "$1" -C "$1/$2" config --show-origin --get user.signingkey || true)
+  [ "$got" = "file:$1/$5$tab$1/.ssh/$4.pub" ] \
+    || fail "git: ~/$2 under $1 resolves user.signingkey to ${got:-nothing}, not ~/.ssh/$4.pub from ~/$5"
+  [ "$(git_at "$1" -C "$1/$2" config gpg.format)" = ssh ] &&
+    [ "$(git_at "$1" -C "$1/$2" config --bool commit.gpgsign)" = true ] \
+    || fail "git: SSH signing is not enabled in ~/$2"
+}
+identity_is "$git_home" Work/repo "w$mail_domain" id_ed25519_gitlab .gitconfig-work
+identity_is "$git_home" Personal/repo "p$mail_domain" id_ed25519_github .gitconfig-personal
+identity_is "$git_home" LATER/repo "l$mail_domain" id_ed25519_github .gitconfig-later
+identity_is "$git_home" Other/repo "$work_mail" id_ed25519_gitlab .gitconfig-local
 
-  # The row is a directory symlink for one reason: it carries config/git/ignore
-  # to ~/.config/git/ignore, and no other probe here would notice its absence.
-  for pattern in .DS_Store ._resource .Spotlight-V100 .Trashes notes.swp \
-                 CLAUDE.local.md AGENTS.local.md .claude/settings.local.json \
-                 .claude/.cc-writes/log .pi/state .pi-subagents/x .pi-goal/x; do
-    git_probe -C "$git_home/Personal/repo" check-ignore -q "$pattern" \
-      || fail "git: the global ignore does not cover $pattern through the symlink"
-  done
+# The row is a directory symlink for one reason: it carries config/git/ignore
+# to ~/.config/git/ignore, and no other probe here would notice its absence.
+for pattern in .DS_Store ._resource .Spotlight-V100 .Trashes notes.swp \
+               CLAUDE.local.md AGENTS.local.md .claude/settings.local.json \
+               .claude/.cc-writes/log .pi/state .pi-subagents/x .pi-goal/x; do
+  git_probe -C "$git_home/Personal/repo" check-ignore -q "$pattern" \
+    || fail "git: the global ignore does not cover $pattern through the symlink"
+done
 
-  # delta, the pager. This probe reads `BAT_THEME` from `home/.zshenv` and
-  # resolves it against bat's built-in themes with no cache built, then checks
-  # dark diff backgrounds and 24-bit syntax colouring on both deleted and added
-  # lines.
-  if command -v delta >/dev/null 2>&1 && command -v bat >/dev/null 2>&1; then
-    ln -s "$root/home/.zshenv" "$git_home/.zshenv"
-    bat_theme=$(env -i HOME="$git_home" PATH=/usr/bin:/bin zsh -c 'printf %s "$BAT_THEME"') \
-      || fail "delta: reading BAT_THEME from home/.zshenv failed"
-    [ -n "$bat_theme" ] || fail "delta: home/.zshenv does not export BAT_THEME"
-    # Unset both XDG variables so bat and delta ignore the caller's real
-    # `~/.config/bat` and `~/.cache/bat` and prove the theme resolves without a cache.
-    bat_themes=$(unset XDG_CONFIG_HOME XDG_CACHE_HOME
-                 HOME=$git_home bat --list-themes) \
-      || fail "delta: bat --list-themes failed under the temp HOME"
-    printf '%s\n' "$bat_themes" | grep -qxF -- "$bat_theme" \
-      || fail "delta: bat does not include built-in theme '$bat_theme'"
+# delta, the pager. This probe reads `BAT_THEME` from `home/.zshenv` and
+# resolves it against bat's built-in themes with no cache built, then checks
+# dark diff backgrounds and 24-bit syntax colouring on both deleted and added
+# lines.
+ln -s "$root/home/.zshenv" "$git_home/.zshenv"
+bat_theme=$(clean_env HOME="$git_home" zsh -c 'printf %s "$BAT_THEME"') \
+  || fail "delta: reading BAT_THEME from home/.zshenv failed"
+[ -n "$bat_theme" ] || fail "delta: home/.zshenv does not export BAT_THEME"
+# Run under `clean_env` so `bat` ignores the caller's XDG config and cache and
+# proves the theme resolves without a cache.
+bat_themes=$(clean_env HOME="$git_home" "$bat_bin" --list-themes) \
+  || fail "delta: bat --list-themes failed under the temp HOME"
+printf '%s\n' "$bat_themes" | grep -qxF -- "$bat_theme" \
+  || fail "delta: bat does not include built-in theme '$bat_theme'"
 
-    # Two commits, so there is a real diff to render. setup-git's local file
-    # turns gpgsign on and names a stub key, so it is off here.
-    delta_repo=$git_home/Personal/repo
-    printf 'def old_fn():\n    return 1\n' >"$delta_repo/f.py"
-    git_probe -C "$delta_repo" add f.py || fail "delta: staging the first revision failed"
-    git_probe -C "$delta_repo" -c commit.gpgsign=false commit -qm one \
-      || fail "delta: the first fixture commit failed"
-    printf 'def new_fn():\n    return 1\n' >"$delta_repo/f.py"
-    git_probe -C "$delta_repo" add f.py || fail "delta: staging the second revision failed"
-    git_probe -C "$delta_repo" -c commit.gpgsign=false commit -qm two \
-      || fail "delta: the second fixture commit failed"
+# Two commits, so there is a real diff to render. setup-git's local file
+# turns gpgsign on and names a stub key, so it is off here.
+delta_repo=$git_home/Personal/repo
+printf 'def old_fn():\n    return 1\n' >"$delta_repo/f.py"
+git_probe -C "$delta_repo" add f.py || fail "delta: staging the first revision failed"
+git_probe -C "$delta_repo" -c commit.gpgsign=false commit -qm one \
+  || fail "delta: the first fixture commit failed"
+printf 'def new_fn():\n    return 1\n' >"$delta_repo/f.py"
+git_probe -C "$delta_repo" add f.py || fail "delta: staging the second revision failed"
+git_probe -C "$delta_repo" -c commit.gpgsign=false commit -qm two \
+  || fail "delta: the second fixture commit failed"
 
-    # git pages to a terminal only, and this runs on a pipe, so delta is invoked
-    # by hand. `core.pager = delta` reaching git is asserted in the list above.
-    # The two run separately so a git failure cannot hide behind delta's exit.
-    raw=$(git_probe -C "$delta_repo" log -p -1 --no-color) \
-      || fail "delta: git log failed in the fixture repo"
-    delta_err=$git_home/delta.err
-    # Exported, not prefixed. A prefix binds to the printf, and delta is the
-    # process that wants the config. `COLORTERM` enables 24-bit colour under `env -i` or `ssh`.
-    rendered=$(unset XDG_CONFIG_HOME XDG_CACHE_HOME
-               cd "$delta_repo"
-               HOME=$git_home
-               GIT_CONFIG_NOSYSTEM=1
-               COLORTERM=truecolor
-               BAT_THEME=$bat_theme
-               export HOME GIT_CONFIG_NOSYSTEM COLORTERM BAT_THEME
-               printf '%s\n' "$raw" | delta --paging=never 2>"$delta_err") \
-      || fail "delta: rendering the diff failed"
-    if [ -s "$delta_err" ]; then
-      cat "$delta_err" >&2
-      fail "delta: rendering the diff wrote to stderr"
-    fi
-    RENDERED=$rendered python3 - <<'DELTA' || fail "delta: rendered diff failed theme or syntax checks"
+# git pages to a terminal only, and this runs on a pipe, so delta is invoked
+# by hand. `core.pager = delta` reaching git is asserted in the list above.
+# The two run separately so a git failure cannot hide behind delta's exit.
+raw=$(git_probe -C "$delta_repo" log -p -1 --no-color) \
+  || fail "delta: git log failed in the fixture repo"
+delta_err=$git_home/delta.err
+# `COLORTERM` enables 24-bit colour under `env -i` or `ssh`.
+rendered=$(cd "$delta_repo" && printf '%s\n' "$raw" | \
+  clean_env HOME="$git_home" GIT_CONFIG_NOSYSTEM=1 COLORTERM=truecolor BAT_THEME="$bat_theme" \
+    "$delta_bin" --paging=never 2>"$delta_err") \
+  || fail "delta: rendering the diff failed"
+if [ -s "$delta_err" ]; then
+  cat "$delta_err" >&2
+  fail "delta: rendering the diff wrote to stderr"
+fi
+RENDERED=$rendered python3 - <<'DELTA' || fail "delta: rendered diff failed theme or syntax checks"
 import os, re, sys
 
 lines = os.environ["RENDERED"].splitlines()
@@ -1403,28 +1415,22 @@ for e in errs:
     print("  " + e, file=sys.stderr)
 sys.exit(1 if errs else 0)
 DELTA
-    ok "delta pager"
-  else
-    printf 'skip delta pager: delta or bat is missing\n'
-  fi
+ok "delta pager"
 
-  # The include is the last line of the tracked file so the machine's own file
-  # wins. Nothing tracked overlaps ~/.gitconfig-local today, so the order only
-  # shows itself once something does.
-  printf '[init]\n\tdefaultBranch = trunk\n' >>"$git_home/.gitconfig-local"
-  branch=$(git_probe config --get init.defaultBranch || true)
-  [ "$branch" = trunk ] \
-    || fail "git: ~/.gitconfig-local loses to the tracked config; the include is not last"
+# The include is the last line of the tracked file so the machine's own file
+# wins. Nothing tracked overlaps ~/.gitconfig-local today, so the order only
+# shows itself once something does.
+printf '[init]\n\tdefaultBranch = trunk\n' >>"$git_home/.gitconfig-local"
+branch=$(git_probe config --get init.defaultBranch || true)
+[ "$branch" = trunk ] \
+  || fail "git: ~/.gitconfig-local loses to the tracked config; the include is not last"
 
-  # A warning, not a failure: a machine mid-migration is a legal state, and the
-  # fresh Mac this repo targets has no ~/.gitconfig at all.
-  if [ -e "$HOME/.gitconfig" ]; then
-    printf 'warn Git reads ~/.gitconfig after ~/.config/git/config. Check overrides with git config --show-origin --list before editing by hand.\n'
-  fi
-  ok "git config"
-else
-  printf 'skip git config: git is not on PATH\n'
+# A warning, not a failure: a machine mid-migration is a legal state, and the
+# fresh Mac this repo targets has no ~/.gitconfig at all.
+if [ -e "$HOME/.gitconfig" ]; then
+  printf 'warn Git reads ~/.gitconfig after ~/.config/git/config. Check overrides with git config --show-origin --list before editing by hand.\n'
 fi
+ok "git config"
 
 # ssh offers github.com and gitlab.com each its own key and nothing else.
 # ssh_config takes the first value per keyword, so a host stanza after Host *
@@ -1443,7 +1449,7 @@ github_at=$(host_at github.com) gitlab_at=$(host_at gitlab.com) any_at=$(host_at
 # from the passwd entry, not HOME, so a temp HOME would change nothing. -T
 # stops the pseudo-terminal warning a pipe would print.
 for forge in github gitlab; do
-  ssh_resolved=$(ssh -T -G "$forge.com" -F config/ssh/config </dev/null) \
+  ssh_resolved=$(clean_env ssh -T -G "$forge.com" -F config/ssh/config </dev/null) \
     || fail "ssh: ssh -G $forge.com exits non-zero"
   ids=$(printf '%s\n' "$ssh_resolved" | grep '^identityfile ' || true)
   [ "$ids" = "identityfile ~/.ssh/id_ed25519_$forge" ] \
@@ -1530,11 +1536,6 @@ cc_prefix=$(jq -c -s '[.[].permissions | (.deny // [])[], (.ask // [])[] | selec
   || fail "claude work settings: the prefix-syntax check could not read both fragments"
 [ "$cc_prefix" = "[]" ] || fail "claude work settings: rules ending in :* match as a literal prefix: $cc_prefix"
 
-# A shim would consult the caller's mise trust before it could run `jq`.
-cc_shims=${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims
-cc_jq=$(PATH=$(printf '%s\n' "$PATH" | tr : '\n' | grep -Fvx "$cc_shims" | paste -sd : -); command -v jq) \
-  || fail "setup-claude: no jq on PATH outside $cc_shims"
-
 # check-cursor in a temp HOME. A brew stub names a temp prefix, and the
 # cursor-agent stub in its bin plays the cask's link.
 chk=$tmp_home/check-cursor
@@ -1547,7 +1548,7 @@ chmod +x "$chk/brew/brew" "$chk_prefix/bin/cursor-agent" "$chk/other/cursor-agen
 chk_cask=$chk/brew:$chk_prefix/bin
 # jq alone, because its directory may hold this Mac's own cursor-agent.
 mkdir -p "$chk/jq"
-ln -s "$cc_jq" "$chk/jq/jq"
+ln -s "$jq_bin" "$chk/jq/jq"
 chk_cfg=$chk/home/.config/cursor/cli-config.json
 chk_home() { # $1: the privacy mode as JSON, or empty for none
   rm -rf "$chk/home"
@@ -1559,7 +1560,8 @@ chk_home() { # $1: the privacy mode as JSON, or empty for none
   fi
 }
 chk_run() { # $1: the PATH before jq's and the system's
-  HOME=$chk/home PATH=$1:$chk/jq:/usr/bin:/bin "$root/bin/check-cursor" >"$chk/out" 2>"$chk/err"
+  clean_env HOME="$chk/home" PATH="$1:$chk/jq:/usr/bin:/bin" \
+    "$root/bin/check-cursor" >"$chk/out" 2>"$chk/err"
 }
 for mode in 1 2; do
   chk_home "$mode"
@@ -1603,7 +1605,7 @@ yq -p toml -o json config/herdr/config.toml >/dev/null \
 herdr_home=$tmp_home/herdr-home
 mkdir -p "$herdr_home/.config/herdr"
 cp config/herdr/config.toml "$herdr_home/.config/herdr/"
-env -i HOME="$herdr_home" XDG_CONFIG_HOME="$herdr_home/.config" "$(command -v herdr)" config check \
+clean_env HOME="$herdr_home" XDG_CONFIG_HOME="$herdr_home/.config" "$herdr_bin" config check \
   || fail "herdr config check rejects config/herdr/config.toml"
 ok "herdr config check"
 
@@ -1688,7 +1690,6 @@ ok "karabiner config"
 # on its row. Its row for the palette names the directory, so the file itself
 # needs the guard.
 [ -f config/sketchybar/colors.sh ] || fail "aerospace config: config/sketchybar/colors.sh is missing"
-sh -n config/sketchybar/colors.sh || fail "syntax config/sketchybar/colors.sh"
 aerospace_json=$(yq -p toml -o json config/aerospace/aerospace.toml) \
   || fail "config/aerospace/aerospace.toml does not parse"
 ROOT_JSON=$root_json AEROSPACE_JSON=$aerospace_json python3 - <<'AEROSPACE' || fail "aerospace config"
@@ -1821,7 +1822,6 @@ ok "aerospace config"
 # sketchybar stub writes each call as one shell-quoted line, and the other
 # stubs log their arguments, print the case's fixture and exit with its code.
 bar_dir=config/sketchybar
-[ -x /opt/homebrew/bin/bash ] || fail "bar: /opt/homebrew/bin/bash is missing; the Brewfile installs it"
 for f in $bar_dir/sketchybarrc $bar_dir/plugins/*; do
   [ "$(head -n 1 "$f")" = '#!/opt/homebrew/bin/bash' ] \
     || fail "bar: $f does not start with #!/opt/homebrew/bin/bash"
@@ -1936,7 +1936,7 @@ bar_run() { # $1: case, $2: script under config/sketchybar, $3: NAME, then its a
   # otherwise reach every later case.
   unset BAR_SENDER BAR_SB_EXIT
   # `HOMEBREW_PREFIX` keeps `review.sh` off this Mac's real `glab`.
-  env -i HOME="$bar" PATH="$bar/stubs:/usr/bin:/bin" HOMEBREW_PREFIX="$bar/homebrew" CONFIG_DIR="$root/$bar_dir" \
+  clean_env HOME="$bar" PATH="$bar/stubs:/usr/bin:/bin" HOMEBREW_PREFIX="$bar/homebrew" CONFIG_DIR="$root/$bar_dir" \
     TMPDIR="$bar/tmp/" NAME="$bar_name" SENDER="$bar_sender" BAR_LOG="$bar/log" BAR_FIX="$bar/fix" \
     BAR_SB_EXIT="$bar_sb_exit" \
     "$root/$bar_dir/$bar_script" "$@" 2>"$bar/err" || fail "bar: $bar_case exited nonzero"
@@ -1968,7 +1968,7 @@ bar_gone() { # $1: a pid; true once it has exited, within 3 s
   done
   return 1
 }
-bar_color() { env -i /bin/sh -c '. "./$1" && eval "echo \$$2"' sh $bar_dir/colors.sh "$1"; }
+bar_color() { clean_env /bin/sh -c '. "./$1" && eval "echo \$$2"' sh $bar_dir/colors.sh "$1"; }
 bar_fg=$(bar_color FG) bar_red=$(bar_color RED) bar_grey=$(bar_color GREY)
 bar_accent=$(bar_color ACCENT) bar_dark=$(bar_color BAR_COLOR) bar_pill=$(bar_color PILL_BG)
 bar_orange=$(bar_color ORANGE)
@@ -2414,29 +2414,26 @@ bar_assert_hidden mode
 # end and kill its subscribe, or every event draws twice.
 bar_reset
 : >"$bar/fix/aerospace.subscribe.hold"
-env -i HOME="$bar" PATH="$bar/stubs:/usr/bin:/bin" CONFIG_DIR="$root/$bar_dir" TMPDIR="$bar/tmp/" \
-  NAME="" SENDER=routine BAR_LOG="$bar/log" BAR_FIX="$bar/fix" BAR_SB_EXIT=0 \
-  "$root/$bar_dir/plugins/aerospace_events.sh" 2>"$bar/err.first" &
-bar_first=$!
+# Start in a detached subshell with `exec` so `$!` is the loop itself and the
+# main shell does not print `Terminated: 15` when the second loop kills it.
+bar_first=$( (exec env -i TERM="$TERM" HOME="$bar" PATH="$bar/stubs:/usr/bin:/bin" \
+  CONFIG_DIR="$root/$bar_dir" TMPDIR="$bar/tmp/" NAME="" SENDER=routine \
+  BAR_LOG="$bar/log" BAR_FIX="$bar/fix" BAR_SB_EXIT=0 \
+  "$root/$bar_dir/plugins/aerospace_events.sh") </dev/null >/dev/null 2>"$bar/err.first" & echo $!)
 bar_i=0
 until [ -s "$bar/fix/aerospace.subscribe.pid" ] || [ $bar_i -ge 30 ]; do sleep 0.1; bar_i=$((bar_i + 1)); done
-bar_first_sub=$(cat "$bar/fix/aerospace.subscribe.pid") || fail "bar: the first event loop never subscribed"
+bar_first_sub=$(cat "$bar/fix/aerospace.subscribe.pid") || { kill "$bar_first" 2>/dev/null || true; fail "bar: the first event loop never subscribed"; }
 rm "$bar/fix/aerospace.subscribe.hold"
 bar_run "event loop, a second copy" plugins/aerospace_events.sh ""
 if ! bar_gone "$bar_first"; then kill "$bar_first"; fail "bar: a second event loop left the first running"; fi
-wait "$bar_first" || true
 bar_gone "$bar_first_sub" || fail "bar: the first event loop's subscribe outlived it"
 if [ -s "$bar/err.first" ]; then fail "bar: the first event loop wrote to stderr: $(cat "$bar/err.first")"; fi
 ok "bar"
 
-# Ghostty's file, validated by Ghostty itself. The cask links no binary onto
-# PATH, and outside a Ghostty window the app's own directory is not on it.
-ghostty_bin=$(command -v ghostty 2>/dev/null || true)
-if [ -z "$ghostty_bin" ] && [ -x /Applications/Ghostty.app/Contents/MacOS/ghostty ]; then
-  ghostty_bin=/Applications/Ghostty.app/Contents/MacOS/ghostty
-fi
-[ -n "$ghostty_bin" ] || fail "ghostty config: no Ghostty binary on PATH or in /Applications"
-if ! out=$("$ghostty_bin" +validate-config --config-file="$root/config/ghostty/config.ghostty" 2>&1); then
+# Ghostty's file, validated by Ghostty itself.
+ghostty_home=$tmp_home/ghostty-home
+mkdir -p "$ghostty_home"
+if ! out=$(clean_env HOME="$ghostty_home" "$ghostty_bin" +validate-config --config-file="$root/config/ghostty/config.ghostty" 2>&1); then
   printf '%s\n' "$out" >&2
   fail "ghostty +validate-config rejects config/ghostty/config.ghostty"
 fi
@@ -2461,10 +2458,9 @@ ok "ghostty config"
 mise_home=$tmp_home/mise-home
 mkdir -p "$mise_home"
 rehearse() {
-  env -i HOME="$mise_home" PATH=/usr/bin:/bin TERM=xterm-256color MISE_OFFLINE=1 \
-    MISE_CEILING_PATHS="$mise_ceiling" MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" "$@"
+  mise_env HOME="$mise_home" MISE_CEILING_PATHS="$mise_ceiling" "$mise_bin" "$@"
 }
-rehearse trust "$root/mise.toml" || fail "rehearsal trust"
+trust_out=$(rehearse trust "$root/mise.toml" 2>&1) || fail "rehearsal trust: $trust_out"
 plan=$(rehearse bootstrap --dry-run 2>&1) || fail "mise bootstrap --dry-run: $plan"
 printf '%s\n' "$plan" | grep -q '^mise bootstrap: final hooks$' \
   || fail "mise bootstrap --dry-run stopped before the final hooks"
@@ -2516,9 +2512,8 @@ mkdir -p "$env_home/.config/mise/conf.d"
 ln -s "$root/config/mise/config.toml" "$env_home/.config/mise/config.toml"
 printf '%s\n' '[tasks."post-update:fixture"]' 'run = "exit 99"' >"$env_home/.config/mise/conf.d/local.toml"
 env_mise() {
-  (cd "$env_home" && env -i HOME="$env_home" TERM=xterm-256color PATH=/usr/bin:/bin \
-    MISE_CEILING_PATHS="$env_home" MISE_OFFLINE=1 MISE_AUTO_INSTALL=false \
-    MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" "$@") 2>"$env_home/stderr"
+  (cd "$env_home" && mise_env HOME="$env_home" MISE_CEILING_PATHS="$env_home" \
+    "$mise_bin" "$@") 2>"$env_home/stderr"
 }
 # A broken `[tools]` entry fails parsing, and Python drifting off `3.14` breaks
 # the `gcloud` launcher even when a newer local minor exists.
@@ -2559,14 +2554,17 @@ global_env=$(env_mise env --json) || fail "global environment: $(cat "$env_home/
 # its stubs. The model check's state file holds the version it last passed.
 env_cursor_run=$(env_mise tasks info post-update:cursor --json | jq -r '.run | join("\n")') \
   || fail "global tasks: tasks info post-update:cursor failed: $(cat "$env_home/stderr")"
+env_cursor_exec() {
+  clean_env HOME="$chk/home" DOTFILES="$root" PATH="$chk_cask:$chk/jq:/usr/bin:/bin" \
+    sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1
+}
 env_cursor() { # $1: the state file's contents, or empty for no file
   chk_home 2
   if [ -n "$1" ]; then
     mkdir -p "$chk/home/.local/state/cursor-model-check"
     printf '%s' "$1" >"$chk/home/.local/state/cursor-model-check/version"
   fi
-  HOME=$chk/home DOTFILES=$root PATH=$chk_cask:$chk/jq:/usr/bin:/bin \
-    sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1
+  env_cursor_exec
 }
 env_cursor "  2026.12.15-stub
 " || fail "global tasks: post-update:cursor failed on the checked version: $(cat "$chk/out")"
@@ -2580,9 +2578,7 @@ env_cursor "" || fail "global tasks: post-update:cursor failed with no state fil
   || fail "global tasks: post-update:cursor with no state file printed: $(cat "$chk/out")"
 # A failed check fails the task, and the reminder still prints first.
 chk_home 3
-HOME=$chk/home DOTFILES=$root PATH=$chk_cask:$chk/jq:/usr/bin:/bin \
-  sh -o errexit -c "$env_cursor_run" >"$chk/out" 2>&1 \
-  && fail "global tasks: post-update:cursor passed on privacy mode 3"
+env_cursor_exec && fail "global tasks: post-update:cursor passed on privacy mode 3"
 [ "$(head -n 1 "$chk/out")" = "post-update:cursor: no passing model check is recorded for cursor-agent 2026.12.15-stub. Run the model check." ] \
   || fail "global tasks: post-update:cursor on privacy mode 3 printed: $(cat "$chk/out")"
 grep -q 'privacy mode 3, not 1 or 2' "$chk/out" \
@@ -2595,9 +2591,8 @@ env_idiomatic=$(env_mise settings get idiomatic_version_file_enable_tools) \
 tf_dir=$env_home/tf-project
 mkdir -p "$tf_dir" "$installs/terraform/1.14.4/bin"
 printf '%s\n' '1.14.4' >"$tf_dir/.terraform-version"
-tf_tools=$(cd "$tf_dir" && env -i HOME="$env_home" TERM=xterm-256color PATH=/usr/bin:/bin \
-  MISE_CEILING_PATHS="$env_home" MISE_OFFLINE=1 MISE_AUTO_INSTALL=false \
-  MISE_TASK_RUN_AUTO_INSTALL=false "$mise_bin" ls --current --json 2>"$env_home/stderr") \
+tf_tools=$(cd "$tf_dir" && mise_env HOME="$env_home" MISE_CEILING_PATHS="$env_home" \
+  "$mise_bin" ls --current --json 2>"$env_home/stderr") \
   || fail "global environment: .terraform-version probe failed: $(cat "$env_home/stderr")"
 printf '%s' "$tf_tools" | jq -e --arg path "$tf_dir/.terraform-version" '
   (.terraform // []) | any(
@@ -2760,13 +2755,12 @@ chmod +x "$wire/bin/stub"
 for tool in mise herdr shasum claude brew ln cursor-agent; do
   ln -s stub "$wire/bin/$tool"
 done
-ln -s "$cc_jq" "$wire/bin/jq"
+ln -s "$jq_bin" "$wire/bin/jq"
 plugin_hash=$(awk -F= '/^  plugin_sha256=/ {print $2}' config/mise/config.toml)
 wire_env() {
-  (cd "$wire/repo" && env -i PATH="$wire/bin:/usr/bin:/bin" HOME="$wire/home" TERM=xterm-256color \
+  (cd "$wire/repo" && mise_env PATH="$wire/bin:/usr/bin:/bin" HOME="$wire/home" \
     WIRE="$wire" REAL_MISE="$mise_bin" PLUGIN_HASH="$plugin_hash" HOMEBREW_PREFIX="$wire" \
     MERGE_CURSOR_MANAGED_DIR="$wire/managed" DOTFILES="$wire/repo" MISE_CEILING_PATHS="$wire" \
-    MISE_OFFLINE=1 MISE_AUTO_INSTALL=false MISE_TASK_RUN_AUTO_INSTALL=false \
     "$@") </dev/null
 }
 wire_mise() { wire_env "$mise_bin" "$@" >"$wire/out" 2>&1; }
@@ -2818,7 +2812,8 @@ ok "pinned Cursor CLI skill exports, offline reuse and safe pin changes"
 wire_env /usr/bin/python3 -IB "$root/tests/gcloud-setup.py" || fail "verified gcloud SDK setup and launcher"
 ok "verified gcloud SDK pin validation, staging, rollback and launcher"
 
-cur_about=$(HOME=$wire/home XDG_CONFIG_HOME=$wire/home/.config cursor-agent about 2>&1) \
+cur_about=$(clean_env HOME="$wire/home" XDG_CONFIG_HOME="$wire/home/.config" \
+  "$cursor_agent_bin" about 2>&1) \
   || fail "cursor-agent about exited nonzero: $cur_about"
 printf '%s\n' "$cur_about" | grep -qE '^Latest +disabled$' \
   || fail "cursor-agent about with the merged config did not show its updater off: $cur_about"
