@@ -1,0 +1,8 @@
+{
+  "version": "596.0.1",
+  "platform": "darwin-arm",
+  "release_date": "2026-12-18",
+  "url": "https://storage.googleapis.com/cloud-sdk-release/google-cloud-cli-596.0.1-darwin-arm.tar.gz",
+  "publisher_sha256": "b58014d0fc52d2af7db36da0333565478bdb43bae1e0687f770f7fe6281411a2",
+  "versioned_sha256": "1d1a08e750c51f2d5864fec2b56231771e47718f80c887fab887d7a73730f3f3"
+}

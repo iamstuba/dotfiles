@@ -1,0 +1,405 @@
+#!/usr/bin/python3 -IB
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlparse
+
+
+PIN_PATH = Path(__file__).resolve().parents[1] / "config/gcloud.json"
+HOME = Path.home().resolve()
+SDK_ROOT = HOME / ".local/share/gcloud"
+VERSIONS_DIR = SDK_ROOT / "versions"
+CURRENT_LINK = SDK_ROOT / "current"
+PREVIOUS_FILE = SDK_ROOT / "previous"
+LAUNCHER = HOME / ".local/bin/gcloud"
+
+REQUIRED_FIELDS = (
+    "version",
+    "platform",
+    "release_date",
+    "url",
+    "publisher_sha256",
+    "versioned_sha256",
+)
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)+")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+MIN_RELEASE_AGE_DAYS = 7
+STRIP_CREDENTIAL_ENV = (
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+    "CLOUDSDK_ACTIVE_CONFIG_NAME",
+)
+
+
+class SetupError(Exception):
+    def __init__(self, step, message):
+        super().__init__(message)
+        self.step = step
+        self.message = message
+
+
+def load_pin():
+    if not PIN_PATH.is_file():
+        raise SetupError("pin", f"missing pin file: {PIN_PATH}")
+    try:
+        data = json.loads(PIN_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SetupError("pin", f"cannot parse {PIN_PATH}: {error}") from error
+    if not isinstance(data, dict):
+        raise SetupError("pin", f"pin file must be a JSON object: {PIN_PATH}")
+
+    for field in REQUIRED_FIELDS:
+        value = data.get(field)
+        if not isinstance(value, str) or not value.strip() or value != value.strip():
+            raise SetupError("pin", f"missing or malformed field {field!r}")
+
+    version = data["version"]
+    if version.lower() == "latest" or not VERSION_RE.fullmatch(version):
+        raise SetupError("pin", f"invalid version {version!r}")
+
+    if data["platform"] != "darwin-arm":
+        raise SetupError("pin", f"unsupported platform {data['platform']!r}")
+
+    url = data["url"]
+    parsed = urlparse(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or not parsed.path
+        or any(ch in url for ch in " \t\r\n[],@")
+    ):
+        raise SetupError("pin", f"url must be HTTPS without control characters: {url!r}")
+
+    for field in ("publisher_sha256", "versioned_sha256"):
+        if not SHA256_RE.fullmatch(data[field]):
+            raise SetupError("pin", f"{field} must be 64 lowercase hex characters")
+
+    release_date_raw = data["release_date"]
+    if not DATE_RE.fullmatch(release_date_raw):
+        raise SetupError("pin", f"release_date must be YYYY-MM-DD: {release_date_raw!r}")
+    try:
+        release_date = datetime.date.fromisoformat(release_date_raw)
+    except ValueError as error:
+        raise SetupError("pin", f"invalid release_date {release_date_raw!r}") from error
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    age_days = (today - release_date).days
+    if age_days < MIN_RELEASE_AGE_DAYS:
+        raise SetupError(
+            "pin",
+            f"release_date {release_date_raw} is {age_days} days old, under {MIN_RELEASE_AGE_DAYS} days",
+        )
+    return data
+
+
+def resolve_python():
+    try:
+        result = subprocess.run(
+            ["mise", "where", "python@3.14"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise SetupError("python", f"cannot run mise to locate python@3.14: {error}") from error
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or "mise exited nonzero"
+        raise SetupError("python", f"mise where python@3.14 failed: {detail}")
+    py_dir = result.stdout.strip()
+    if not py_dir:
+        raise SetupError("python", "mise where python@3.14 returned an empty path")
+    py = Path(py_dir) / "bin/python3"
+    if not py.is_file() or not os.access(py, os.X_OK):
+        raise SetupError("python", f"python@3.14 executable is missing or not executable: {py}")
+    return py
+
+
+def verify_sdk(sdk_dir, py, expected_version=None):
+    version_file = sdk_dir / "VERSION"
+    if not version_file.is_file() or version_file.is_symlink():
+        raise SetupError("version", f"missing VERSION file in {sdk_dir}")
+    try:
+        got_version = version_file.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise SetupError("version", f"cannot read {version_file}: {error}") from error
+    if not got_version:
+        raise SetupError("version", f"empty VERSION file in {sdk_dir}")
+    if expected_version is not None and got_version != expected_version:
+        raise SetupError(
+            "version",
+            f"expected VERSION {expected_version!r} in {sdk_dir}, got {got_version!r}",
+        )
+
+    gcloud_bin = sdk_dir / "bin/gcloud"
+    if not gcloud_bin.is_file() or not os.access(gcloud_bin, os.X_OK):
+        raise SetupError("launch", f"gcloud executable is missing or not executable: {gcloud_bin}")
+
+    with tempfile.TemporaryDirectory() as tmp_cfg:
+        env = dict(os.environ)
+        for key in STRIP_CREDENTIAL_ENV:
+            env.pop(key, None)
+        env.update(
+            {
+                "CLOUDSDK_PYTHON": str(py),
+                "CLOUDSDK_CONFIG": tmp_cfg,
+                "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
+                "CLOUDSDK_SURVEY_DISABLE_PROMPTS": "true",
+                "CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "true",
+            }
+        )
+        try:
+            result = subprocess.run(
+                [str(gcloud_bin), "version"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                stdin=subprocess.DEVNULL,
+            )
+        except OSError as error:
+            raise SetupError("launch", f"cannot execute {gcloud_bin}: {error}") from error
+        if result.returncode != 0:
+            detail = result.stdout.strip() or f"exit status {result.returncode}"
+            raise SetupError("launch", f"gcloud version failed: {detail}")
+    return got_version
+
+
+def check_shadowing():
+    found = shutil.which("gcloud")
+    if found is None:
+        return
+    found_path = Path(found)
+    if LAUNCHER.exists():
+        try:
+            if os.path.samefile(found_path, LAUNCHER):
+                return
+        except OSError:
+            pass
+    elif found_path.resolve() == LAUNCHER.resolve():
+        return
+    raise SetupError("shadowing", f"{found} shadows {LAUNCHER} on PATH")
+
+
+def ensure_dirs():
+    for directory in (SDK_ROOT, VERSIONS_DIR):
+        if os.path.islink(directory):
+            raise SetupError("staging", f"expected a real directory, not a symlink: {directory}")
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise SetupError("staging", f"cannot create {directory}: {error}") from error
+
+
+def active_sdk_dir():
+    if not os.path.lexists(CURRENT_LINK):
+        return None
+    if not CURRENT_LINK.is_symlink():
+        raise SetupError("staging", f"expected symlink at {CURRENT_LINK}")
+    try:
+        target = CURRENT_LINK.resolve(strict=True)
+    except OSError as error:
+        raise SetupError("staging", f"broken current link at {CURRENT_LINK}: {error}") from error
+    if not VERSIONS_DIR.exists():
+        raise SetupError("staging", f"current link does not point into {VERSIONS_DIR}: {target}")
+    versions_real = VERSIONS_DIR.resolve()
+    candidate = versions_real / target.name
+    if target.parent != versions_real or candidate.is_symlink() or not target.is_dir():
+        raise SetupError("staging", f"current link must point to a real directory under {VERSIONS_DIR}: {target}")
+    return target
+
+
+def atomic_switch(version, stage_parent, previous_version=None):
+    next_link = stage_parent / "current.next"
+    try:
+        next_link.symlink_to(f"versions/{version}")
+        next_link.replace(CURRENT_LINK)
+    except OSError as error:
+        raise SetupError("switch", f"cannot switch {CURRENT_LINK} to versions/{version}: {error}") from error
+    if previous_version and previous_version != version:
+        prev_tmp = stage_parent / "previous.next"
+        try:
+            prev_tmp.write_text(f"{previous_version}\n", encoding="utf-8")
+            prev_tmp.replace(PREVIOUS_FILE)
+        except OSError:
+            pass
+
+
+def install_pin(pin, py, active_dir):
+    ensure_dirs()
+    version = pin["version"]
+    spec = f"http:gcloud[url={pin['url']},checksum=sha256:{pin['versioned_sha256']}]@{version}"
+    stage_parent = Path(tempfile.mkdtemp(prefix=".stage-", dir=SDK_ROOT))
+    primary_failed = False
+    try:
+        stage = stage_parent / "sdk"
+        stage.mkdir()
+        try:
+            result = subprocess.run(
+                ["mise", "install-into", "--yes", spec, str(stage)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                stdin=subprocess.DEVNULL,
+            )
+        except OSError as error:
+            raise SetupError("staging", f"cannot run mise install-into: {error}") from error
+        if result.returncode != 0:
+            output = result.stdout.strip()
+            lower = output.lower()
+            if any(tok in lower for tok in ("checksum", "sha256", "digest")):
+                step = "checksum"
+            elif any(tok in lower for tok in ("tls", "ssl", "certificate", "cert", "x509", "handshake")):
+                step = "tls"
+            else:
+                step = "staging"
+            raise SetupError(step, f"mise install-into failed: {output or result.returncode}")
+        if not stage.is_dir():
+            raise SetupError("staging", f"staging directory missing after mise install-into: {stage}")
+
+        verify_sdk(stage, py, expected_version=version)
+
+        target_dir = VERSIONS_DIR / version
+        if os.path.lexists(target_dir):
+            if active_dir is not None and target_dir.resolve() == active_dir.resolve():
+                raise SetupError("staging", f"refusing to overwrite active directory {target_dir}")
+            try:
+                target_dir.rename(stage_parent / "replaced-remnant")
+            except OSError as error:
+                raise SetupError("staging", f"cannot replace incomplete remnant {target_dir}: {error}") from error
+        try:
+            stage.rename(target_dir)
+        except OSError as error:
+            raise SetupError("staging", f"cannot move staged SDK into {target_dir}: {error}") from error
+
+        previous_version = active_dir.name if active_dir is not None else None
+        atomic_switch(version, stage_parent, previous_version=previous_version)
+    except BaseException:
+        primary_failed = True
+        raise
+    finally:
+        if stage_parent.exists():
+            try:
+                shutil.rmtree(stage_parent)
+            except OSError:
+                if not primary_failed:
+                    raise
+
+
+def version_key(name):
+    return tuple(int(part) for part in name.split("."))
+
+
+def rollback(py, requested_version=None):
+    ensure_dirs()
+    active_dir = active_sdk_dir()
+    active_name = active_dir.name if active_dir is not None else None
+
+    candidates = []
+    if requested_version:
+        if not VERSION_RE.fullmatch(requested_version):
+            raise SetupError("rollback", f"invalid rollback version {requested_version!r}")
+        candidates.append(VERSIONS_DIR / requested_version)
+    else:
+        if PREVIOUS_FILE.is_file() and not PREVIOUS_FILE.is_symlink():
+            hint = PREVIOUS_FILE.read_text(encoding="utf-8").strip()
+            if hint and hint != active_name and VERSION_RE.fullmatch(hint):
+                hint_dir = VERSIONS_DIR / hint
+                if hint_dir.is_dir() and not hint_dir.is_symlink():
+                    candidates.append(hint_dir)
+        others = [
+            p for p in VERSIONS_DIR.iterdir()
+            if p.is_dir() and not p.is_symlink()
+            and p.name != active_name
+            and VERSION_RE.fullmatch(p.name)
+            and p not in candidates
+        ]
+        others.sort(key=lambda p: (version_key(p.name), p.stat().st_mtime_ns), reverse=True)
+        candidates.extend(others)
+
+    if not candidates:
+        raise SetupError("rollback", f"no retained previous version found under {VERSIONS_DIR}")
+
+    target_dir = None
+    last_error = None
+    for candidate in candidates:
+        if not candidate.is_dir() or candidate.is_symlink():
+            last_error = SetupError("rollback", f"missing version directory: {candidate}")
+            continue
+        try:
+            verify_sdk(candidate, py, expected_version=candidate.name)
+            target_dir = candidate
+            break
+        except SetupError as error:
+            last_error = error
+            if requested_version:
+                raise
+
+    if target_dir is None:
+        if last_error is not None:
+            raise last_error
+        raise SetupError("rollback", f"no valid previous version found under {VERSIONS_DIR}")
+
+    stage_parent = Path(tempfile.mkdtemp(prefix=".stage-", dir=SDK_ROOT))
+    primary_failed = False
+    try:
+        atomic_switch(target_dir.name, stage_parent, previous_version=active_name)
+    except BaseException:
+        primary_failed = True
+        raise
+    finally:
+        if stage_parent.exists():
+            try:
+                shutil.rmtree(stage_parent)
+            except OSError:
+                if not primary_failed:
+                    raise
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(prog="setup-gcloud")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--upgrade", action="store_true")
+    group.add_argument("--rollback", nargs="?", const="", default=None, metavar="VERSION")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    args = parse_args(argv)
+    if args.rollback is not None:
+        py = resolve_python()
+        check_shadowing()
+        rollback(py, requested_version=args.rollback or None)
+        return
+
+    pin = load_pin()
+    py = resolve_python()
+    active_dir = active_sdk_dir()
+
+    if not args.upgrade and active_dir is not None:
+        verify_sdk(active_dir, py, expected_version=active_dir.name)
+        check_shadowing()
+        return
+
+    if args.upgrade and active_dir is not None and active_dir.name == pin["version"]:
+        verify_sdk(active_dir, py, expected_version=pin["version"])
+        check_shadowing()
+        return
+
+    check_shadowing()
+    install_pin(pin, py, active_dir)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except SetupError as error:
+        sys.exit(f"setup-gcloud: {error.step}: {error.message}")

@@ -31,6 +31,7 @@ min_version = "2026.8.15"  # last release that changed the dotfiles semantics we
 "~/.config/git" = "config/git"
 
 # File links keep Cursor state and the Colima VM disk outside the clone.
+"~/.local/bin/gcloud" = "home/.local/bin/gcloud"
 "~/.local/share/colima/_templates/default.yaml" = "home/.local/share/colima/_templates/default.yaml"
 "~/.cursor/mcp.json" = "home/.cursor/mcp.json"
 "~/AGENTS.md" = "home/.agents/AGENTS.md"
@@ -147,6 +148,7 @@ run = [
   "mise run setup-agents",
   "mise run setup-claude",
   "mise run setup-docker",
+  "mise run setup-gcloud",
   "mise run setup-cursor",
 ]
 

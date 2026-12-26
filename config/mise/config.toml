@@ -60,7 +60,7 @@ CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE = "{{ env.HOME }}/.local/share/corporate-ca/b
 # gcloud otherwise reports usage to Google and asks for surveys.
 CLOUDSDK_CORE_DISABLE_USAGE_REPORTING = "true"
 CLOUDSDK_SURVEY_DISABLE_PROMPTS = "true"
-# Keep the SDK update check off even when the SDK was installed separately.
+# `update:tools` applies reviewed SDK pins via `setup-gcloud`.
 CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK = "true"
 # From 2.15.0 the Testkube CLI sends no telemetry while DO_NOT_TRACK is set.
 # Other tools that read DO_NOT_TRACK turn theirs off too.
@@ -122,8 +122,13 @@ run = """
   # A partial upgrade can install a JDK. Run from home even on failure.
   # `depends_post` can select the caller's project task instead.
   mise run ca:refresh || failed=1
+  mise run setup-gcloud -- --upgrade || failed=1
   exit "$failed"
 """
+
+[tasks.setup-gcloud]
+description = "Install, verify or update the pinned Google Cloud CLI SDK."
+run = '"${DOTFILES:-$HOME/projects/iamstuba/dotfiles}/bin/setup-gcloud"'
 
 [tasks.setup-completions]
 description = "Write mise's zsh completion where .zshrc puts it on fpath."

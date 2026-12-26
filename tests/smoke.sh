@@ -72,6 +72,7 @@ required = {
     "~/.claude/CLAUDE.md": "home/.agents/AGENTS.md",
     "~/AGENTS.md": "home/.agents/AGENTS.md",
     "~/.cursor/mcp.json": "home/.cursor/mcp.json",
+    "~/.local/bin/gcloud": "home/.local/bin/gcloud",
     "~/.local/share/colima/_templates/default.yaml": "home/.local/share/colima/_templates/default.yaml",
 }
 for target, source in required.items():
@@ -325,6 +326,8 @@ run = "exit 42"
 run = "exit 43"
 [tasks."update:apps"]
 run = "exit 44"
+[tasks.setup-gcloud]
+run = "exit 45"
 EOF
 printf '%s\n' '[[tools.node]]' 'version = "20.11.1"' >"$updates/project/mise.lock"
 printf '#!/bin/sh\nexit 42\n' >"$updates/project/bin/herdr"
@@ -334,7 +337,8 @@ cat >"$updates/bin/stub" <<'EOF'
 #!/bin/sh
 set -eu
 case "${0##*/} $*" in
-  "mise run setup-completions"|"mise run ca:refresh"|"mise run update:tools"|"mise run update:apps"|\
+  "mise run setup-completions"|"mise run ca:refresh"|"mise run setup-gcloud -- --upgrade"|\
+  "mise run update:tools"|"mise run update:apps"|\
   "mise run update:dotfiles"|"mise tasks ls --global --name-only"|"mise run post-update:"*) exec "$REAL_MISE" "$@" ;;
   "mise run update:unslop") ;;
   "cursor-agent --version") echo fixture-version ;;
@@ -374,6 +378,16 @@ done
 cat >"$checkout/bin/keychain-ca" <<'EOF'
 test -f "$HOME/upgraded" && echo "$1" >>"$HOME/ca"
 EOF
+cat >"$checkout/bin/setup-gcloud" <<'EOF'
+#!/bin/sh
+set -eu
+test "$*" = "--upgrade"
+test -f "$HOME/upgraded"
+test -f "$HOME/ca"
+touch "$HOME/gcloud-upgraded"
+test ! -f "$HOME/fail-gcloud"
+EOF
+chmod +x "$checkout/bin/setup-gcloud"
 update_mise() {
   (cd "$updates/project" && env -i HOME="$updates/home" TERM=xterm-256color \
     PATH="$updates/bin:/usr/bin:/bin" DOTFILES="$checkout" REAL_MISE="$mise_bin" \
@@ -388,10 +402,11 @@ update_mise run update:tools && [ -f "$updates/home/reported" ] \
 check_refresh() {
   [ "$(cat "$updates/home/ca")" = "export
 jdk" ] || fail "expected one global certificate refresh: $(cat "$updates/out")"
-  rm "$updates/home/ca" "$updates/home/upgraded"
+  [ -f "$updates/home/gcloud-upgraded" ] || fail "expected setup-gcloud --upgrade after ca:refresh: $(cat "$updates/out")"
+  rm "$updates/home/ca" "$updates/home/upgraded" "$updates/home/gcloud-upgraded"
 }
 check_refresh
-ok "update:tools upgrades global tools and refreshes the completion and certificates"
+ok "update:tools upgrades global tools and refreshes the completion, certificates and gcloud"
 
 update_mise run update:all && [ -f "$updates/home/hand" ] \
   || fail "update:all missed the Brewfile or hand installs: $(cat "$updates/out")"
@@ -405,6 +420,13 @@ update_mise run update:all && fail "update:all hid failed upgrades"
 check_refresh
 grep -q 'update:tools.*update:apps' "$updates/out" && [ -f "$updates/home/hand" ] \
   && [ -f "$updates/home/restarted" ] || fail "failed upgrades and stale AeroSpace: $(cat "$updates/out")"
+rm "$updates/home/fail" "$updates/home/hand" "$updates/home/bundled"
+touch "$updates/home/fail-gcloud"
+update_mise run update:all && fail "update:all hid a failed setup-gcloud upgrade"
+check_refresh
+grep -q 'update:all: failed: update:tools$' "$updates/out" \
+  || fail "update:all did not name update:tools after setup-gcloud failed: $(cat "$updates/out")"
+rm "$updates/home/fail-gcloud"
 [ ! -e "$updates/home/model-attempt" ] || fail "update:all attempted a model call"
 cmp "$updates/claude.json" "$updates/home/.claude/settings.json" || fail "update:all changed Claude settings"
 cmp "$updates/cursor.json" "$updates/home/.config/cursor/cli-config.json" || fail "update:all changed Cursor settings"
@@ -2526,7 +2548,7 @@ ok "rustup settings"
 
 global_tasks=$(env_mise tasks ls --global --name-only) || fail "global tasks: $(cat "$env_home/stderr")"
 for name in update:tools update:apps update:dotfiles update:unslop update:all \
-            setup-agents setup-completions ca:refresh post-update:cursor post-update:fixture; do
+            setup-agents setup-completions setup-gcloud ca:refresh post-update:cursor post-update:fixture; do
   printf '%s\n' "$global_tasks" | grep -Fxq "$name" || fail "global task missing: $name"
 done
 ok "global tasks"
@@ -2662,6 +2684,13 @@ mkdir -p "$wire/bin" "$wire/repo/bin" "$wire/repo/home/.claude" "$wire/repo/home
   "$wire/home/.config/mise" "$wire/home/.claude/skills/unslop"
 cp mise.toml "$wire/repo/"
 cp bin/agent_settings.py bin/merge-claude-settings bin/merge-cursor-config bin/check-claude-denies bin/check-cursor "$wire/repo/bin/"
+cat >"$wire/repo/bin/setup-gcloud" <<'EOF'
+#!/bin/sh
+set -eu
+test "$#" = 0
+echo setup-gcloud >>"$WIRE/events"
+EOF
+chmod +x "$wire/repo/bin/setup-gcloud"
 ln -s "$root/config/mise/config.toml" "$wire/home/.config/mise/config.toml"
 ROOT_JSON=$root_json python3 - "$wire" <<'PY' || fail "agent link fixture"
 import json, os, pathlib, shutil, sys
@@ -2754,13 +2783,13 @@ for pass in first rerun; do
 import sys
 events = open(sys.argv[1]).read().splitlines()
 for step in ("completion", "claude", "plugin", "cursor",
-             "docker-compose", "docker-buildx", "cursor-check"):
+             "docker-compose", "docker-buildx", "setup-gcloud", "cursor-check"):
     if events.count(step) != 1:
         sys.exit(f"expected {step} once")
 for before in ("claude", "plugin"):
     if events.index(before) > events.index("cursor"):
         sys.exit(f"herdr installed Cursor before {before}")
-for plugin in ("docker-compose", "docker-buildx"):
+for plugin in ("docker-compose", "docker-buildx", "setup-gcloud"):
     if not events.index("cursor") < events.index(plugin) < events.index("cursor-check"):
         sys.exit(f"{plugin} must follow herdr and precede the Cursor check")
 PY
@@ -2785,6 +2814,9 @@ ok "complete agent permissions, standalone setup, reruns and rejected inputs"
 
 wire_env /usr/bin/python3 -IB "$root/tests/cursor-skills.py" || fail "pinned Cursor CLI skills"
 ok "pinned Cursor CLI skill exports, offline reuse and safe pin changes"
+
+wire_env /usr/bin/python3 -IB "$root/tests/gcloud-setup.py" || fail "verified gcloud SDK setup and launcher"
+ok "verified gcloud SDK pin validation, staging, rollback and launcher"
 
 cur_about=$(HOME=$wire/home XDG_CONFIG_HOME=$wire/home/.config cursor-agent about 2>&1) \
   || fail "cursor-agent about exited nonzero: $cur_about"

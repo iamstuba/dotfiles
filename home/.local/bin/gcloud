@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+if ! py_dir=$(mise where python@3.14 2>/dev/null) || [ -z "$py_dir" ]; then
+  echo "gcloud: mise python@3.14 is not installed" >&2
+  exit 1
+fi
+
+py="$py_dir/bin/python3"
+if [ ! -f "$py" ] || [ ! -x "$py" ]; then
+  echo "gcloud: mise python@3.14 executable is missing at $py" >&2
+  exit 1
+fi
+
+sdk="$HOME/.local/share/gcloud/current/bin/gcloud"
+if [ ! -f "$sdk" ] || [ ! -x "$sdk" ]; then
+  echo "gcloud: active SDK is missing at $sdk; run mise run setup-gcloud" >&2
+  exit 1
+fi
+
+exec env CLOUDSDK_PYTHON="$py" "$sdk" "$@"
